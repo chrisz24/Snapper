@@ -116,7 +116,8 @@ Snapper never rewrites your system shortcut settings on your behalf.
 ## Updates
 
 **Menu bar → Check for Updates…** asks whether a newer release has been published, and Snapper also
-checks once a day on its own. Nothing is downloaded or installed on your behalf: if there is an
+checks once a day on its own while running. It checks shortly after launch, revisits the daily
+due date every 15 minutes, and checks again when your Mac wakes. Nothing is downloaded or installed on your behalf: if there is an
 update you get its version, size and release notes, and the choice of **Install**, **Later**, or
 **Skip This Version**.
 

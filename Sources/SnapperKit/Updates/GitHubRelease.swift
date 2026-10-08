@@ -38,6 +38,7 @@ public struct GitHubRelease: Sendable, Equatable, Identifiable {
 
 /// Everything that can go wrong between asking GitHub and having a release to compare against.
 public enum UpdateError: LocalizedError, Equatable {
+    case checkInProgress
     case offline(String)
     case noReleasesPublished
     /// GitHub returned 404. Distinct from "no releases" because the causes and the fixes differ:
@@ -49,6 +50,8 @@ public enum UpdateError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
+        case .checkInProgress:
+            "An update check is already in progress."
         case .offline(let detail):
             "Could not reach GitHub — \(detail)"
         case .noReleasesPublished:

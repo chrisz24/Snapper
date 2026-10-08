@@ -72,11 +72,12 @@ public final class UpdateChecker: ObservableObject {
     /// The automatic check. Returns nil without touching the network when it is switched off or
     /// not yet due, so the caller can tell "nothing to say" from "checked, nothing new".
     public func checkIfDue() async -> Outcome? {
-        guard settings.automaticUpdateChecks, isCheckDue else { return nil }
+        guard !isChecking, settings.automaticUpdateChecks, isCheckDue else { return nil }
         return await run(honouringSkips: true)
     }
 
     private func run(honouringSkips: Bool) async -> Outcome {
+        guard !isChecking else { return .failed(.checkInProgress) }
         isChecking = true
         defer { isChecking = false }
 

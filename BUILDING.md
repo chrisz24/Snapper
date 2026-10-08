@@ -206,7 +206,21 @@ build pins to, and says so plainly when a build is unsigned and only notarizatio
 The repository the updater queries is set by two constants in
 [`AppInfo.swift`](Sources/SnapperKit/App/AppInfo.swift) — a fork only has to change those.
 
+The automatic checker starts after a five-second launch delay, revisits its daily due date every
+15 minutes, and checks on system wake. Automatic checks honor the preference and skipped version;
+failed requests retry on a later opportunity. In-flight checks are guarded against duplicate work.
+
 ## Tests
+
+Scheduler regressions (periodic checks, wake, cancellation, and overlapping checks):
+
+```bash
+./Tools/check-updates.sh
+```
+
+If Command Line Tools report a missing `SwiftUIMacros` plugin and Xcode is installed, prefix the
+build/test command with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
+
 
 ```bash
 make test

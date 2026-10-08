@@ -22,6 +22,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private let history = CaptureStore.shared
     private lazy var markup = MarkupWindowController(settings: settings)
     private lazy var updates = UpdateChecker(settings: settings)
+    private lazy var updateScheduler = AutomaticUpdateScheduler { [weak self] in
+        guard let self, let outcome = await self.updates.checkIfDue(), !Task.isCancelled,
+              case .updateAvailable(let release) = outcome else { return }
+        UpdatePresenter.presentAvailable(release, current: self.updates.currentVersion) { [weak self] in
+            self?.updates.skip(release)
+        }
+    }
 
     private var cancellables = Set<AnyCancellable>()
     private var globalTokens: [HotkeyToken] = []
@@ -132,19 +139,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     // MARK: - Updates
 
-    /// Launch is already competing with the setup window and the permission prompt, and an update
-    /// is never urgent, so the check waits for that to settle. It stays silent unless there is
-    /// something to say: a failed automatic check is not worth an alert nobody asked for.
     private func scheduleAutomaticUpdateCheck() {
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
-            guard let self, let outcome = await self.updates.checkIfDue() else { return }
-            guard case .updateAvailable(let release) = outcome else { return }
-            UpdatePresenter.presentAvailable(release, current: self.updates.currentVersion) { [weak self] in
-                guard let self else { return }
-                self.updates.skip(release)
-            }
-        }
+        updateScheduler.start()
+    }
+
+    public func applicationWillTerminate(_ notification: Notification) {
+        updateScheduler.stop()
     }
 
     /// The menu item. Unlike the automatic check this always reports back, including failures —
