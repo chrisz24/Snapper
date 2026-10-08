@@ -45,7 +45,8 @@ pkgbuild --analyze --root "$STAGE" "$WORK/component.plist" >/dev/null
 # app *anywhere* on the disk and updates that instead of installing to /Applications. Someone with a
 # build in ~/Applications would have it silently overwritten and nothing would appear where they
 # expected. Pinning it to false is the single most important line in this script.
-/usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$WORK/component.plist"
+/usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$WORK/component.plist" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Add :0:BundleIsRelocatable bool false" "$WORK/component.plist"
 /usr/libexec/PlistBuddy -c "Print :0:BundleIsRelocatable" "$WORK/component.plist" | sed 's/^/  BundleIsRelocatable: /'
 
 bold "==> building component package"
@@ -114,7 +115,7 @@ bold "==> verifying"
 pkgutil --check-signature "$OUT" 2>&1 | sed 's/^/  /' || true
 # Proves the payload lands where intended, without installing anything.
 echo "  payload:"
-pkgutil --payload-files "$OUT" 2>/dev/null | head -4 | sed 's/^/    /'
+pkgutil --payload-files "$OUT" 2>/dev/null | sed -n '1,4p' | sed 's/^/    /'
 echo "    ... $(pkgutil --payload-files "$OUT" 2>/dev/null | wc -l | tr -d ' ') entries"
 
 echo

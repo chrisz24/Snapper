@@ -195,7 +195,7 @@ import() {
   # Querying both policies is the only way to show what was actually imported.
   security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null | sed -n 's/^ *[0-9]) /  /p'
   security find-identity -v -p basic "$KEYCHAIN" 2>/dev/null \
-    | grep -i "Developer ID Installer" | sed -n 's/^ *[0-9]) /  /p'
+    | { grep -i "Developer ID Installer" || true; } | sed -n 's/^ *[0-9]) /  /p'
 
   local team
   team="$(security find-identity -v -p codesigning "$KEYCHAIN" \
@@ -268,7 +268,7 @@ status() {
   security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^ *[0-9]) /  /p' \
     || echo "  none"
   bold "identities that can sign installers (the pkg)"
-  security find-identity -v -p basic 2>/dev/null | grep -i "Developer ID Installer" | sed 's/^/  /' \
+  security find-identity -v -p basic 2>/dev/null | { grep -i "Developer ID Installer" || true; } | sed 's/^/  /' \
     || echo "  none — run '$0 request installer'"
 }
 
