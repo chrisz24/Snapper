@@ -227,8 +227,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         preview.onAction = { [weak self] action, result in
             self?.runner.run(action, on: result)
         }
-        preview.onOpen = { result in
-            NSWorkspace.shared.open(result.fileURL)
+        // Clicking the thumbnail goes to Snapper's own editor, as clicking the system's thumbnail goes
+        // to its Markup. Handing the file to the default app instead landed people in Preview and its
+        // markup, which is the one thing this app exists to replace. Open in Preview (⌘↩) is still in
+        // the right-click menu for anyone who wants it.
+        preview.onOpen = { [weak self] result in
+            self?.runner.run(.markup, on: result)
         }
 
         runner.onRequestDismiss = { [weak self] in

@@ -51,6 +51,7 @@ struct PreviewView: View {
             .overlay(alignment: .bottomLeading) { badges }
             .contentShape(Rectangle())
             .onTapGesture { model.onClick?() }
+            .help("Click to mark up")
             .modifier(DragOutModifier(url: model.dragURL))
     }
 

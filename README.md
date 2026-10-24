@@ -14,7 +14,8 @@ work on the capture while its preview is still on screen**.
 - **⇧⌘O** — drag a selection and get its **text** on the clipboard.
 - **Quick actions** — while the preview thumbnail is up, `⌘C` copies it and dismisses the preview,
   `⌘S` opens a save panel, `⌘O` reads its text, `⌘E` opens markup, `⌘⌫` discards it.
-- **The preview itself** — click it to open, drag it out to drop the file elsewhere, hit the **×**
+- **The preview itself** — click it to mark it up in Snapper's own editor (Open in Preview is still in
+  the right-click menu), drag it out to drop the file elsewhere, hit the **×**
   in its corner to dismiss it, or **right-click for the full menu** of everything the shortcuts do.
   Choosing an item closes the preview. The countdown pauses while you hover or while the menu is
   open, so it never disappears mid-decision.
