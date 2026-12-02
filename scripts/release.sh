@@ -104,6 +104,16 @@ xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1 \
   || die "No notarization credentials for profile '$PROFILE'. Run: ./scripts/setup-notarization.sh"
 ok "notarization credentials accepted"
 
+# `make` unlocks this too, but carries on when that fails, and codesign then waits behind a password
+# dialog for as long as nobody is looking at the screen.
+DIST_PW="$HOME/Library/Application Support/com.zikopoulos.snapper/distribution/keychain-password"
+if [ -f "$DIST_PW" ]; then
+  printf 'unlock-keychain -p %s snapper-distribution.keychain\n' "$(cat "$DIST_PW")" \
+    | security -i >/dev/null 2>&1 \
+    || die "The saved password does not unlock snapper-distribution.keychain, so signing would hang."
+  ok "signing keychain unlocked"
+fi
+
 # Without update.json the release would publish fine and never reach an installed copy.
 [ -f "$MANIFEST_TOOL" ] || die "make_update_manifest.py not found at $MANIFEST_TOOL — set UPDATE_MANIFEST_TOOL."
 ok "update manifest tool"
