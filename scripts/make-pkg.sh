@@ -95,6 +95,14 @@ PY
 bold "==> assembling"
 rm -f "$OUT"
 if [ -n "$INSTALLER_IDENTITY" ]; then
+  # The distribution keychain locks after an hour idle and on sleep, and a release only gets here
+  # after the app's notarization round trip. The password goes to `security -i` on stdin, not on a
+  # command line where `ps` would show it.
+  DIST_PW="$HOME/Library/Application Support/com.zikopoulos.snapper/distribution/keychain-password"
+  if [ -f "$DIST_PW" ]; then
+    printf 'unlock-keychain -p %s snapper-distribution.keychain\n' "$(cat "$DIST_PW")" \
+      | security -i >/dev/null 2>&1 || true
+  fi
   echo "  signing with '$INSTALLER_IDENTITY'"
   productbuild \
     --distribution "$WORK/distribution.xml" \

@@ -8,6 +8,15 @@ public enum LoginItem {
         SMAppService.mainApp.status == .enabled
     }
 
+    /// Registered at all, including switched off by hand in System Settings. That state still
+    /// leaves an entry in Login Items, so it is the one the uninstaller has to clear.
+    public static var isRegistered: Bool {
+        switch SMAppService.mainApp.status {
+        case .enabled, .requiresApproval: true
+        default: false
+        }
+    }
+
     /// What actually happened, so the interface can explain a refusal instead of snapping the
     /// switch back with no reason given.
     public enum Outcome: Equatable {
@@ -28,7 +37,9 @@ public enum LoginItem {
                     try SMAppService.mainApp.register()
                 }
             } else {
-                if SMAppService.mainApp.status == .enabled {
+                // Including one awaiting approval: it is still registered, and leaving it would
+                // strand an entry in Login Items for an app that may be about to be deleted.
+                if isRegistered {
                     try SMAppService.mainApp.unregister()
                 }
             }

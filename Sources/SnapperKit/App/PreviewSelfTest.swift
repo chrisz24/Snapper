@@ -161,7 +161,10 @@ public enum PreviewSelfTest {
             }
 
             warpPointer(to: originalPointer)
-            check("pointer restored", true)
+            try? await Task.sleep(for: .milliseconds(100))
+            let now = NSEvent.mouseLocation
+            check("pointer restored",
+                  abs(now.x - originalPointer.x) < 1 && abs(now.y - originalPointer.y) < 1)
         } else {
             print("  \u{001B}[2m·\u{001B}[0m only one display attached; multi-display check skipped")
         }

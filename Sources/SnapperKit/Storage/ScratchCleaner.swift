@@ -17,7 +17,9 @@ public enum ScratchCleaner {
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey],
-            options: [.skipsHiddenFiles]
+            // Hidden files included: a template that once produced a leading dot left captures
+            // here that were never pruned.
+            options: []
         ) else { return 0 }
 
         var removed = 0

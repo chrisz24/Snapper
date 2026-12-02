@@ -18,7 +18,7 @@ public final class UpdateChecker: ObservableObject {
 
     /// How long after a check before another one is due. Only applies to automatic checks; the
     /// menu item always asks.
-    public static let checkInterval: TimeInterval = 24 * 60 * 60
+    public nonisolated static let checkInterval: TimeInterval = 24 * 60 * 60
 
     @Published public private(set) var isChecking = false
     @Published public private(set) var lastOutcome: Outcome?
@@ -41,7 +41,9 @@ public final class UpdateChecker: ObservableObject {
     }
 
     /// No disk cache, and short timeouts: this runs unattended at launch and must never be the
-    /// reason something feels slow.
+    /// reason something feels slow. Only for the release feed — downloading an installer under a
+    /// 30-second cap on the whole transfer would fail on any slow connection, so `UpdateInstaller`
+    /// has a session of its own.
     public nonisolated static func makeSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
@@ -57,8 +59,16 @@ public final class UpdateChecker: ObservableObject {
     }
 
     public var isCheckDue: Bool {
-        guard let last = lastCheckedAt else { return true }
-        return Date().timeIntervalSince(last) >= Self.checkInterval
+        Self.isCheckDue(lastCheckedAt: lastCheckedAt, now: Date())
+    }
+
+    /// Due when there has never been a check, when the last one is more than a day old — and when
+    /// the last one is in the *future*. That happens when the clock was wrong at the time; taken
+    /// at face value it would stop automatic checks until the clock caught up, possibly for years.
+    public nonisolated static func isCheckDue(lastCheckedAt last: Date?, now: Date) -> Bool {
+        guard let last else { return true }
+        let elapsed = now.timeIntervalSince(last)
+        return elapsed < 0 || elapsed >= checkInterval
     }
 
     // MARK: - Checking

@@ -18,6 +18,9 @@ public final class SettingsStore: ObservableObject {
     @Published public var previewCorner: PreviewCorner = .bottomRight { didSet { persist(previewCorner.rawValue, .previewCorner) } }
     /// Seconds the preview stays up. 0 means "until dismissed".
     @Published public var previewDuration: Double = 5 { didSet { persist(previewDuration, .previewDuration) } }
+    /// Clicking the thumbnail opens Snapper's editor by default, the way clicking the system's
+    /// thumbnail opens its Markup; this is the way back to opening the file instead.
+    @Published public var previewClickAction: PreviewClickAction = .markup { didSet { persist(previewClickAction.rawValue, .previewClickAction) } }
     /// Longest edge of the preview thumbnail, in points.
     @Published public var previewSize: Double = 220 { didSet { persist(previewSize, .previewSize) } }
     @Published public var playCaptureSound: Bool = true { didSet { persist(playCaptureSound, .playCaptureSound) } }
@@ -29,6 +32,9 @@ public final class SettingsStore: ObservableObject {
     // MARK: - Capture
 
     @Published public var saveDirectoryPath: String = SettingsStore.defaultSaveDirectory.path { didSet { persist(saveDirectoryPath, .saveDirectoryPath) } }
+    /// A bookmark to the chosen folder, which keeps pointing at it after it is renamed or moved in
+    /// Finder. The path alone did not: the next save quietly re-created the old folder instead.
+    @Published public var saveDirectoryBookmark: Data? { didSet { persistOrRemove(saveDirectoryBookmark, .saveDirectoryBookmark) } }
     /// When false, captures live in scratch until you explicitly save them — so nothing lands on
     /// the Desktop unless asked for. Off by default.
     @Published public var autoSaveToDisk: Bool = false { didSet { persist(autoSaveToDisk, .autoSaveToDisk) } }
@@ -91,6 +97,46 @@ public final class SettingsStore: ObservableObject {
         self.defaults = defaults
         load()
         loading = false
+        followMovedSaveDirectory()
+    }
+
+    /// Records a folder the user picked, path and bookmark together.
+    public func chooseSaveDirectory(_ url: URL) {
+        saveDirectoryPath = url.path
+        saveDirectoryBookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
+
+    /// If the chosen folder has been renamed or moved since it was picked, follows it there.
+    @discardableResult
+    public func followMovedSaveDirectory() -> URL {
+        let current = URL(fileURLWithPath: saveDirectoryPath)
+        guard !FileManager.default.fileExists(atPath: current.path), let saveDirectoryBookmark else {
+            return current
+        }
+        var isStale = false
+        guard let resolved = try? URL(resolvingBookmarkData: saveDirectoryBookmark,
+                                      options: [.withoutUI, .withoutMounting],
+                                      relativeTo: nil, bookmarkDataIsStale: &isStale),
+              FileManager.default.fileExists(atPath: resolved.path),
+              // A bookmark follows a folder into the Trash too. Deleting the folder is not moving
+              // it, and following it there would put every later save one "Empty Trash" from gone.
+              !Self.isInTrash(resolved)
+        else { return current }
+
+        saveDirectoryPath = resolved.path
+        if isStale { chooseSaveDirectory(resolved) }
+        return resolved
+    }
+
+    public nonisolated static func isInTrash(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.path
+        // ~/.Trash, and the per-volume .Trashes folders on external drives.
+        if path.contains("/.Trash/") || path.contains("/.Trashes/") { return true }
+        if let trash = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
+                                                    appropriateFor: url, create: false) {
+            return path.hasPrefix(trash.standardizedFileURL.path + "/")
+        }
+        return false
     }
 
     public static var defaultSaveDirectory: URL {
@@ -105,6 +151,7 @@ public final class SettingsStore: ObservableObject {
     private enum Key: String {
         case showMenuBarIcon
         case showPreview, previewCorner, previewDuration, previewSize, playCaptureSound, showHUD, launchAtLogin
+        case previewClickAction, saveDirectoryBookmark
         case hasCompletedSetup
         case saveDirectoryPath, autoSaveToDisk, filenameTemplate, imageFormat, includeCursor
         case includeWindowShadow, captureDelay, autoCopyToClipboard
@@ -117,9 +164,21 @@ public final class SettingsStore: ObservableObject {
         case lastMarkupTool, lastMarkupShape
     }
 
+    /// Drops every later write. Used once the uninstaller has cleared the stored settings, so
+    /// nothing still running can put them back before the app quits.
+    public func stopPersisting() {
+        loading = true
+    }
+
     private func persist(_ value: Any, _ key: Key) {
         guard !loading else { return }
         defaults.set(value, forKey: key.rawValue)
+    }
+
+    private func persistOrRemove(_ value: Any?, _ key: Key) {
+        guard !loading else { return }
+        if let value { defaults.set(value, forKey: key.rawValue) }
+        else { defaults.removeObject(forKey: key.rawValue) }
     }
 
     private func load() {
@@ -143,6 +202,7 @@ public final class SettingsStore: ObservableObject {
         showPreview = bool(.showPreview, true)
         previewCorner = PreviewCorner(rawValue: string(.previewCorner, "")) ?? .bottomRight
         previewDuration = double(.previewDuration, 5)
+        previewClickAction = PreviewClickAction(rawValue: string(.previewClickAction, "")) ?? .markup
         previewSize = double(.previewSize, 220)
         playCaptureSound = bool(.playCaptureSound, true)
         showHUD = bool(.showHUD, true)
@@ -150,6 +210,7 @@ public final class SettingsStore: ObservableObject {
         hasCompletedSetup = bool(.hasCompletedSetup, false)
 
         saveDirectoryPath = string(.saveDirectoryPath, Self.defaultSaveDirectory.path)
+        saveDirectoryBookmark = defaults.data(forKey: Key.saveDirectoryBookmark.rawValue)
         autoSaveToDisk = bool(.autoSaveToDisk, false)
         filenameTemplate = string(.filenameTemplate, "Screenshot {date} at {time}")
         imageFormat = ImageFormat(rawValue: string(.imageFormat, "")) ?? .png

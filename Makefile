@@ -33,8 +33,15 @@ SIGN_KEYCHAIN := snapper-signing.keychain
 KEYCHAIN_PW   := $(HOME)/Library/Application Support/com.zikopoulos.snapper/signing/keychain-password
 DIST_KEYCHAIN := snapper-distribution.keychain
 DIST_PW       := $(HOME)/Library/Application Support/com.zikopoulos.snapper/distribution/keychain-password
+# The setup scripts make both keychains lock after an hour idle and on sleep, so `sign` unlocks the
+# one it needs first. The password goes to `security -i` on stdin rather than as `unlock-keychain -p`
+# on its command line, where `ps` would show it to every process on the machine; printf is a shell
+# builtin, so it never appears in an argument list at all.
 
-LOCAL_CERT    := $(shell security find-identity -p codesigning $(SIGN_KEYCHAIN) 2>/dev/null | grep -c "Snapper Dev" || echo 0)
+# No `|| echo 0`: grep -c already prints 0 when nothing matches — it is its exit status that says 1
+# — so a fallback would append a second 0, "0 0" would fail the ifeq below, and a machine with no
+# local certificate would try to sign as "Snapper Dev". $(shell) ignores the exit status anyway.
+LOCAL_CERT    := $(shell security find-identity -p codesigning $(SIGN_KEYCHAIN) 2>/dev/null | grep -c "Snapper Dev")
 DEVELOPER_ID  := $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
 
 ifneq ($(DEVELOPER_ID),)
@@ -79,13 +86,15 @@ sign: bundle
 		codesign --force --sign - "$(APP)"; \
 	elif [ "$(CODESIGN_IDENTITY)" = "Snapper Dev" ]; then \
 		if [ -f "$(KEYCHAIN_PW)" ]; then \
-			security unlock-keychain -p "$$(cat "$(KEYCHAIN_PW)")" $(SIGN_KEYCHAIN) 2>/dev/null || true; \
+			printf 'unlock-keychain -p %s %s\n' "$$(cat "$(KEYCHAIN_PW)")" $(SIGN_KEYCHAIN) \
+				| security -i >/dev/null 2>&1 || true; \
 		fi; \
 		echo "signing with the local 'Snapper Dev' certificate — not notarizable"; \
 		codesign --force --keychain $(SIGN_KEYCHAIN) --sign "Snapper Dev" "$(APP)"; \
 	else \
 		if [ -f "$(DIST_PW)" ]; then \
-			security unlock-keychain -p "$$(cat "$(DIST_PW)")" $(DIST_KEYCHAIN) 2>/dev/null || true; \
+			printf 'unlock-keychain -p %s %s\n' "$$(cat "$(DIST_PW)")" $(DIST_KEYCHAIN) \
+				| security -i >/dev/null 2>&1 || true; \
 		fi; \
 		echo "signing with '$(CODESIGN_IDENTITY)'"; \
 		echo "  + hardened runtime and a secure timestamp, both required for notarization"; \

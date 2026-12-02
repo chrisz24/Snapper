@@ -27,6 +27,22 @@ enum TextAssemblerTests {
         )
     }
 
+    /// Two columns of two lines each with a clear gutter between them, their rows level with each
+    /// other. Supplied row by row, the order in which reading straight across would interleave them.
+    private static func columns(firstRow: Int = 0, wraps: Bool = false,
+                                rightToLeft: Bool = false) -> [RecognizedLine] {
+        func cell(_ text: String, row: Int, x: CGFloat, wrap: Bool) -> RecognizedLine {
+            line(text, row: firstRow + row, wrap: wraps ? wrap : nil, x: x, width: 0.4,
+                 rightToLeft: rightToLeft)
+        }
+        return [
+            cell("Left col line one", row: 0, x: 0.05, wrap: true),
+            cell("Right col line one", row: 0, x: 0.55, wrap: true),
+            cell("left col line two.", row: 1, x: 0.05, wrap: false),
+            cell("right col line two.", row: 1, x: 0.55, wrap: false),
+        ]
+    }
+
     private static func assemble(_ lines: [RecognizedLine], _ mode: LineBreakMode,
                                  dehyphenate: Bool = true) -> String {
         TextAssembler.assemble(lines, options: TextAssemblyOptions(mode: mode, dehyphenate: dehyphenate))
@@ -111,12 +127,71 @@ enum TextAssemblerTests {
                 Harness.expectEqual(text, "This document continues.")
             }
 
-            Harness.test("leaves a real hyphen before a capitalised word alone") {
+            Harness.test("keeps a real hyphen before a capitalised word, with no stray space") {
                 let text = assemble([
                     line("the Anglo-", row: 0, wrap: true),
                     line("Saxon period", row: 1, wrap: false),
                 ], .smartParagraphs)
-                Harness.expectEqual(text, "the Anglo- Saxon period")
+                Harness.expectEqual(text, "the Anglo-Saxon period")
+            }
+
+            Harness.test("keeps the hyphens in a wrapped URL") {
+                let lines = [
+                    line("see https://example.com/how-", row: 0, wrap: true),
+                    line("to-fix for details", row: 1, wrap: false),
+                ]
+                Harness.expectEqual(assemble(lines, .smartParagraphs),
+                                    "see https://example.com/how-to-fix for details")
+                Harness.expectEqual(assemble(lines, .singleLine),
+                                    "see https://example.com/how-to-fix for details")
+            }
+
+            Harness.test("keeps a hyphen with a digit before it") {
+                let text = assemble([
+                    line("a 5-", row: 0, wrap: true),
+                    line("minute walk", row: 1, wrap: false),
+                ], .smartParagraphs)
+                Harness.expectEqual(text, "a 5-minute walk")
+            }
+
+            Harness.test("a dash standing on its own is not a split word") {
+                let text = assemble([
+                    line("Options: -", row: 0, wrap: true),
+                    line("verbose output", row: 1, wrap: false),
+                ], .smartParagraphs)
+                Harness.expectEqual(text, "Options: - verbose output")
+            }
+
+            Harness.test("single line still rejoins a word split across a wrap") {
+                // A real compound and a syllable break look identical here; the feature takes the
+                // lowercase continuation as a split word.
+                let text = assemble([
+                    line("a well-", row: 0, wrap: true),
+                    line("known fact", row: 1, wrap: false),
+                ], .singleLine)
+                Harness.expectEqual(text, "a wellknown fact")
+            }
+
+            Harness.test("single line leaves a hyphen alone at a hard break") {
+                let dash = assemble([
+                    line("Options: -", row: 0, wrap: false),
+                    line("verbose output", row: 1, wrap: false),
+                ], .singleLine)
+                Harness.expectEqual(dash, "Options: - verbose output")
+
+                let word = assemble([
+                    line("a well-", row: 0, wrap: false),
+                    line("known fact", row: 1, wrap: false),
+                ], .singleLine)
+                Harness.expectEqual(word, "a well- known fact")
+            }
+
+            Harness.test("single line uses the spacing fallback to spot a hard break") {
+                let text = assemble([
+                    line("first-", row: 0, spacing: 0.14),
+                    line("rate service", row: 1, spacing: 0.14),
+                ], .singleLine)
+                Harness.expectEqual(text, "first- rate service")
             }
 
             Harness.test("never rejoins when preserving line breaks") {
@@ -145,6 +220,27 @@ enum TextAssemblerTests {
         }
 
         Harness.suite("TextAssembler — layout") {
+            Harness.test("a gutter is measured across the page, whatever the image's shape") {
+                // A wide strip, six times wider than tall. The gap between the columns is 60 px and
+                // a line is 50 px tall, so this is a real gutter — but in Vision's per-axis fractions
+                // the gap is 0.05 of the width and the line 0.25 of the height, and comparing those
+                // directly missed the columns entirely.
+                func cell(_ text: String, x: CGFloat, y: CGFloat) -> RecognizedLine {
+                    RecognizedLine(text: text,
+                                   boundingBox: CGRect(x: x, y: y, width: 0.45, height: 0.25),
+                                   shouldWrapToNextLine: nil, isTitle: false, isRightToLeft: false)
+                }
+                let strip = [
+                    cell("Left col line one", x: 0.02, y: 0.6),
+                    cell("Right col line one", x: 0.52, y: 0.6),
+                    cell("left col line two.", x: 0.02, y: 0.25),
+                    cell("right col line two.", x: 0.52, y: 0.25),
+                ]
+                let text = TextAssembler.assemble(strip, options: TextAssemblyOptions(
+                    mode: .preserveLines, imageAspectRatio: 6))
+                Harness.expectEqual(text, "Left col line one\nleft col line two.\nRight col line one\nright col line two.")
+            }
+
             Harness.test("merges side-by-side fragments into one row, left to right") {
                 // Deliberately supplied out of order.
                 let text = assemble([
@@ -169,6 +265,67 @@ enum TextAssemblerTests {
                     line("second", row: 1),
                 ], .preserveLines)
                 Harness.expectEqual(text, "first\nsecond\nthird")
+            }
+
+            Harness.test("reads two columns one after the other, not across the gutter") {
+                let text = assemble(columns(), .preserveLines)
+                Harness.expectEqual(text,
+                                    "Left col line one\nleft col line two.\nRight col line one\nright col line two.")
+            }
+
+            Harness.test("joins each column's wrapped lines on their own") {
+                let text = assemble(columns(wraps: true), .smartParagraphs)
+                Harness.expectEqual(text,
+                                    "Left col line one left col line two.\nRight col line one right col line two.")
+            }
+
+            Harness.test("with no wrap signal, the move to the next column is a paragraph break") {
+                let text = assemble(columns(), .smartParagraphs)
+                Harness.expectEqual(text,
+                                    "Left col line one left col line two.\n\nRight col line one right col line two.")
+            }
+
+            Harness.test("a full-width heading above two columns comes first") {
+                let text = assemble([line("A Heading Across Both", row: 0, x: 0.05, width: 0.9)]
+                                    + columns(firstRow: 1), .preserveLines)
+                Harness.expectEqual(text,
+                                    "A Heading Across Both\nLeft col line one\nleft col line two.\n"
+                                        + "Right col line one\nright col line two.")
+            }
+
+            Harness.test("right-to-left columns read from the right") {
+                let text = assemble(columns(rightToLeft: true), .preserveLines)
+                Harness.expectEqual(text,
+                                    "Right col line one\nright col line two.\nLeft col line one\nleft col line two.")
+            }
+
+            Harness.test("a table of short cells still reads a row at a time") {
+                let text = assemble([
+                    line("Name", row: 0, x: 0.05, width: 0.2),
+                    line("Alice", row: 0, x: 0.5, width: 0.3),
+                    line("Email", row: 1, x: 0.05, width: 0.2),
+                    line("alice@example.com", row: 1, x: 0.5, width: 0.4),
+                    line("Plan", row: 2, x: 0.05, width: 0.2),
+                    line("Pro", row: 2, x: 0.5, width: 0.2),
+                ], .preserveLines)
+                Harness.expectEqual(text, "Name Alice\nEmail alice@example.com\nPlan Pro")
+            }
+
+            Harness.test("a tall heading beside body lines doesn't swallow a row") {
+                // Spans rows 0 to 2, so by its middle it would sit level with "body two".
+                let big = line("BIG", row: 2, height: 0.17, x: 0.05, width: 0.25)
+                let body = [
+                    line("body one", row: 0, x: 0.4, width: 0.5),
+                    line("body two", row: 1, x: 0.4, width: 0.5),
+                    line("body three", row: 2, x: 0.4, width: 0.5),
+                ]
+                Harness.expectEqual(assemble(body + [big], .preserveLines),
+                                    "BIG\nbody one\nbody two\nbody three")
+
+                var title = big
+                title.isTitle = true
+                Harness.expectEqual(assemble(body + [title], .smartParagraphs),
+                                    "BIG\nbody one body two body three")
             }
         }
 

@@ -21,7 +21,11 @@ public struct ScreencaptureCLIEngine: CaptureEngine {
         // exit zero but still produce no file.
         guard status == 0, FileManager.default.fileExists(atPath: request.outputURL.path) else {
             try? FileManager.default.removeItem(at: request.outputURL)
-            return nil
+            // Only an interactive capture can be cancelled. A whole-screen grab has no selection
+            // to escape from, so coming back empty is a real failure — reporting it as a cancel
+            // made it fail in silence.
+            if request.mode.isInteractive { return nil }
+            throw CaptureError.outputMissing
         }
 
         let (image, scale) = try Self.loadImage(at: request.outputURL)

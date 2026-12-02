@@ -117,6 +117,9 @@ private struct GeneralPane: View {
     @State private var launchAtLogin = LoginItem.isEnabled
     /// Set only when a login-item change was refused, so the reason can be shown.
     @State private var loginItemProblem: String?
+    /// Set while the switch is being moved back to match what macOS actually did, so that move is
+    /// not mistaken for the user asking for the opposite.
+    @State private var correctingLoginSwitch = false
 
     var body: some View {
         Form {
@@ -144,6 +147,9 @@ private struct GeneralPane: View {
                 Picker("Corner", selection: $settings.previewCorner) {
                     ForEach(PreviewCorner.allCases, id: \.self) { Text($0.displayName).tag($0) }
                 }
+                Picker("Clicking it", selection: $settings.previewClickAction) {
+                    ForEach(PreviewClickAction.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                }
                 SliderRow(title: "Stays for", value: $settings.previewDuration,
                           range: 0...30, step: 1, readout: durationLabel)
                 SliderRow(title: "Thumbnail size", value: $settings.previewSize,
@@ -151,7 +157,8 @@ private struct GeneralPane: View {
             } header: {
                 Text("Preview")
             } footer: {
-                Text("How long the preview lingers is also how long the quick-action shortcuts stay active.")
+                Text("How long the preview lingers is also how long the quick-action shortcuts stay active. "
+                     + "With the preview off they stay active for \(Int(PreviewController.durationWithoutThumbnail)) seconds at most.")
                     .foregroundStyle(.secondary)
             }
             .disabled(!settings.showPreview)
@@ -164,9 +171,18 @@ private struct GeneralPane: View {
             Section {
                 Toggle("Open at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, newValue in
+                        // The correction below changes the switch, which lands back here. Acting
+                        // on it unregistered the item again and cleared the reason just shown.
+                        if correctingLoginSwitch {
+                            correctingLoginSwitch = false
+                            return
+                        }
                         let outcome = LoginItem.setEnabled(newValue)
-                        launchAtLogin = outcome.isEnabled
-                        settings.launchAtLogin = launchAtLogin
+                        if launchAtLogin != outcome.isEnabled {
+                            correctingLoginSwitch = true
+                            launchAtLogin = outcome.isEnabled
+                        }
+                        settings.launchAtLogin = outcome.isEnabled
                         // Only a refusal needs explaining; success speaks for itself.
                         loginItemProblem = {
                             switch outcome {
@@ -280,7 +296,7 @@ private struct CapturePane: View {
         panel.prompt = "Choose"
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url {
-            settings.saveDirectoryPath = url.path
+            settings.chooseSaveDirectory(url)
         }
     }
 }
@@ -350,14 +366,14 @@ private struct QuickActionsPane: View {
                 Picker("Listen", selection: $settings.quickActionActivation) {
                     ForEach(QuickActionActivation.allCases, id: \.self) { Text($0.displayName).tag($0) }
                 }
-                Toggle("Hand them back as soon as I switch apps", isOn: $settings.releaseOnAppSwitch)
+                Toggle("Hand them back as soon as I click elsewhere or switch apps", isOn: $settings.releaseOnAppSwitch)
                     .disabled(settings.quickActionActivation != .global)
             } header: {
                 Text("When shortcuts are active")
             } footer: {
                 if settings.quickActionActivation == .global {
                     Label(
-                        "While a preview is on screen these shortcuts belong to Snapper, so ⌘C in another app copies the screenshot instead. They are handed straight back when the preview goes away.",
+                        "While a preview is on screen the shortcuts switched on below belong to Snapper, so ⌘C in another app copies the screenshot instead. They are handed straight back when the preview goes away.",
                         systemImage: "exclamationmark.triangle"
                     )
                     .foregroundStyle(.secondary)
@@ -371,7 +387,8 @@ private struct QuickActionsPane: View {
             } header: {
                 Text("Actions")
             } footer: {
-                Text("Click a shortcut to record a new one. Esc cancels, Delete clears it back to the default.")
+                Text("Click a shortcut to record a new one. Esc cancels, Delete clears it back to the default. "
+                     + "A switched-off action stays in the preview's right-click menu; only its shortcut is left alone.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -382,33 +399,28 @@ private struct QuickActionsPane: View {
 private struct QuickActionRow: View {
     let action: QuickAction
     @ObservedObject var bindings: HotkeyBindings
-    @State private var hotkey: Hotkey?
-    @State private var enabled: Bool = true
-    @State private var conflict: String?
 
     var body: some View {
+        // Read straight from the bindings on every render rather than copied into @State on
+        // appear, so a reset — this row's or "Reset All" — shows up without reopening the window.
+        let enabled = bindings.isEnabled(action)
+        let conflict = bindings.conflict(with: bindings.hotkey(for: action), excludingQuick: action)
+
         LabeledContent {
-            ShortcutField(hotkey: $hotkey, isEnabled: enabled) { newValue in
+            ShortcutField(hotkey: bindings.hotkey(for: action), defaultHotkey: action.defaultHotkey,
+                          isEnabled: enabled) { newValue in
                 bindings.setHotkey(newValue, for: action)
-                refreshConflict()
             }
         } label: {
-            Toggle(action.title, isOn: $enabled)
-                .onChange(of: enabled) { _, newValue in bindings.setEnabled(newValue, for: action) }
+            Toggle(action.title, isOn: Binding(
+                get: { bindings.isEnabled(action) },
+                set: { bindings.setEnabled($0, for: action) }
+            ))
             if let conflict, enabled {
                 Text("Also used by \(conflict)")
                     .foregroundStyle(.orange)
             }
         }
-        .onAppear {
-            hotkey = bindings.hotkey(for: action)
-            enabled = bindings.isEnabled(action)
-            refreshConflict()
-        }
-    }
-
-    private func refreshConflict() {
-        conflict = bindings.conflict(with: bindings.hotkey(for: action), excludingQuick: action)
     }
 }
 
@@ -495,15 +507,16 @@ private struct GlobalShortcutRow: View {
     @ObservedObject var bindings: HotkeyBindings
     @ObservedObject var registry: HotkeyRegistry
     var onHotkeysChanged: () -> Void
-    @State private var hotkey: Hotkey?
-    @State private var conflict: String?
+    /// Read from the system's shortcut table, which is too slow to consult on every render.
     @State private var systemConflict: String?
 
     var body: some View {
+        let current = bindings.hotkey(for: action)
+        let conflict = bindings.conflict(with: current, excludingGlobal: action)
+
         LabeledContent {
-            ShortcutField(hotkey: $hotkey) { newValue in
+            ShortcutField(hotkey: current, defaultHotkey: action.defaultHotkey) { newValue in
                 bindings.setHotkey(newValue, for: action)
-                refresh()
                 onHotkeysChanged()
             }
         } label: {
@@ -520,16 +533,8 @@ private struct GlobalShortcutRow: View {
                     .foregroundStyle(.orange)
             }
         }
-        .onAppear {
-            hotkey = bindings.hotkey(for: action)
-            refresh()
-        }
-    }
-
-    private func refresh() {
-        let current = bindings.hotkey(for: action)
-        conflict = bindings.conflict(with: current, excludingGlobal: action)
-        systemConflict = SystemShortcuts.conflict(with: current)
+        .onAppear { systemConflict = SystemShortcuts.conflict(with: current) }
+        .onChange(of: current) { _, newValue in systemConflict = SystemShortcuts.conflict(with: newValue) }
     }
 }
 
@@ -668,7 +673,8 @@ private struct AboutPane: View {
         Task {
             switch await updates.check() {
             case .updateAvailable(let release):
-                UpdatePresenter.presentAvailable(release, current: updates.currentVersion) {
+                UpdatePresenter.presentAvailable(release, current: updates.currentVersion,
+                                                 trigger: .userRequested) {
                     updates.skip(release)
                 }
             case .upToDate:

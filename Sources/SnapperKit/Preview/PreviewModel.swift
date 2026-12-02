@@ -16,11 +16,15 @@ final class PreviewModel: ObservableObject {
     var onHoverChange: ((Bool) -> Void)?
     var onClick: (() -> Void)?
     var onClose: (() -> Void)?
+    /// A drag-out began.
+    var onDragStart: (() -> Void)?
 
     struct Hint: Identifiable {
         let id = UUID()
         let shortcut: String
         let label: String
+        /// Shown on hover.
+        var detail: String? = nil
     }
 
     init(image: NSImage) {

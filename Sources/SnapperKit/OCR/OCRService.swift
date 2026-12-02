@@ -49,6 +49,10 @@ public final class OCRService {
             } else if settings.autoCopyOCR {
                 ClipboardWriter.write(text: outcome.text)
                 HUD.shared.show(summary(for: outcome))
+            } else {
+                // Neither copying nor reviewing is on. Saying nothing made the grab look broken.
+                HUD.shared.show("Text read, but not copied — turn on copying in Settings › Text",
+                                style: .info, duration: 3)
             }
 
             if keepImage && settings.keepOCRImage {

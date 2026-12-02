@@ -5,6 +5,14 @@ import AppKit
 @MainActor
 public enum UpdatePresenter {
 
+    /// Whether someone asked for the update alert, which decides how pushy it may be.
+    public enum Trigger: Sendable {
+        /// The menu item or the Settings button: the user is waiting for this answer.
+        case userRequested
+        /// The background check. It can land while someone is typing in another app.
+        case automatic
+    }
+
     /// A newer release exists.
     ///
     /// "Install" downloads the package, verifies it, and hands it to macOS's Installer. Snapper
@@ -12,12 +20,27 @@ public enum UpdatePresenter {
     /// by root, so the privileged step has to be done by Installer with the user's consent. What
     /// this flow removes is the trip to a browser and the manual download, not the password prompt.
     ///
-    /// A release with no `.pkg` attached falls back to opening the download in a browser.
+    /// A release with no `.pkg` attached falls back to opening the download in a browser, and so
+    /// does any release when this copy has no Developer ID team to check the package against — see
+    /// `UpdateInstaller.offer`.
+    ///
+    /// `trigger` defaults to `.automatic`, the cautious one: an alert nobody asked for neither takes
+    /// focus from the app in front nor has a Return-key default, so a keystroke meant for something
+    /// else cannot start an install. A user-requested check passes `.userRequested`.
+    /// True while an "is available" alert is on screen, so a second check finishing meanwhile does
+    /// not stack another one on top of it.
+    public private(set) static var isOfferingUpdate = false
+
     public static func presentAvailable(
         _ release: GitHubRelease,
         current: AppVersion,
+        trigger: Trigger = .automatic,
         onSkip: @escaping () -> Void
     ) {
+        guard !isOfferingUpdate else { return }
+        let offer = UpdateInstaller.offer(for: release,
+                                          runningTeam: UpdateInstaller.runningTeamIdentifier)
+
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = "\(AppInfo.name) \(release.version.displayString) is available"
@@ -30,26 +53,43 @@ public enum UpdatePresenter {
         if release.isPrerelease {
             summary += " This is a pre-release."
         }
+        if release.installerPackage != nil, offer != .inPlace {
+            // Said out loud, because the button changes from Install to Download for a reason the
+            // user cannot otherwise see.
+            summary += "\n\nThis copy of \(AppInfo.name) is not signed with a Developer ID, so it "
+                + "cannot check who signed the update and will not install it itself. Download opens "
+                + "the release page instead."
+        }
         alert.informativeText = summary
 
         if !release.notes.isEmpty {
             alert.accessoryView = notesView(release.notes)
         }
 
-        let canInstall = release.asset?.name.lowercased().hasSuffix(".pkg") == true
-        alert.addButton(withTitle: canInstall ? "Install" : "Download")  // .alertFirstButtonReturn
-        alert.addButton(withTitle: "Later")                              // .alertSecondButtonReturn
+        alert.addButton(withTitle: offer == .inPlace ? "Install" : "Download")  // .alertFirstButtonReturn
+        alert.addButton(withTitle: "Later")                                     // .alertSecondButtonReturn
         alert.addButton(withTitle: "Skip This Version")
         // Esc should mean "not now", not "never mention this again".
         alert.buttons[1].keyEquivalent = "\u{1b}"
         alert.buttons[2].keyEquivalent = ""
+        if trigger == .automatic {
+            // No Return default, and Later rather than Install under the space bar when keyboard
+            // navigation is on: either would let typing that was meant for another app answer this.
+            alert.buttons[0].keyEquivalent = ""
+            alert.window.initialFirstResponder = alert.buttons[1]
+        }
 
-        switch runModal(alert) {
+        isOfferingUpdate = true
+        let response = runModal(alert, takingFocus: trigger == .userRequested)
+        isOfferingUpdate = false
+
+        switch response {
         case .alertFirstButtonReturn:
-            if canInstall {
+            switch offer {
+            case .inPlace:
                 install(release)
-            } else {
-                NSWorkspace.shared.open(release.downloadURL)
+            case .browser(let url):
+                NSWorkspace.shared.open(url)
             }
         case .alertThirdButtonReturn:
             onSkip()
@@ -63,7 +103,10 @@ public enum UpdatePresenter {
     private static var progressWindow: UpdateProgressWindow?
 
     private static func install(_ release: GitHubRelease) {
-        guard installer == nil else { return }
+        guard installer == nil else {
+            progressWindow?.bringToFront()
+            return
+        }
 
         let installer = UpdateInstaller()
         let window = UpdateProgressWindow()
@@ -71,7 +114,6 @@ public enum UpdatePresenter {
         Self.progressWindow = window
 
         window.show(title: "Downloading \(AppInfo.name) \(release.version.displayString)")
-        window.onCancel = { installer.cancel() }
 
         // Polling the published value rather than observing it: this file deliberately has no
         // Combine or SwiftUI in it, and the panel only needs to move a few times a second.
@@ -82,15 +124,28 @@ public enum UpdatePresenter {
             }
         }
 
+        window.onCancel = {
+            installer.cancel()
+            ticker.cancel()
+            // Released now rather than when the download finishes unwinding, so that Install works
+            // again straight away instead of being silently ignored.
+            forget(installer)
+        }
+
         Task { @MainActor in
             let outcome = await installer.fetch(release)
             ticker.cancel()
             window.close()
-            Self.installer = nil
-            Self.progressWindow = nil
+            forget(installer)
 
             switch outcome {
             case .success(let package):
+                // `fetch` already turns a late Cancel into `.cancelled`; this is the same rule
+                // applied once more where it matters, right before the confirmation would appear.
+                guard !installer.isCancelled else {
+                    UpdateInstaller.discard(package)
+                    return
+                }
                 confirmInstall(package, release: release)
             case .failure(.cancelled):
                 break
@@ -100,15 +155,24 @@ public enum UpdatePresenter {
         }
     }
 
+    /// Clears the slot, but only if it still holds this installer: after a Cancel, a new download
+    /// may already be in it, and the old one finishing must not throw that away.
+    private static func forget(_ finished: UpdateInstaller) {
+        guard installer === finished else { return }
+        installer = nil
+        progressWindow = nil
+    }
+
     /// The package is verified by this point. Snapper stays up while Installer works and relaunches
     /// itself once the bundle on disk has actually been replaced — see `UpdateRelauncher` for why
     /// that is done by watching rather than by quitting and hoping.
-    private static func confirmInstall(_ package: URL, release: GitHubRelease) {
+    private static func confirmInstall(_ package: UpdateInstaller.VerifiedPackage, release: GitHubRelease) {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = "\(AppInfo.name) \(release.version.displayString) is ready to install"
         alert.informativeText = """
-            The download is signed by the same developer as this copy and accepted by macOS.
+            The download is signed by team \(package.team) — the same Developer ID team as this \
+            copy — and notarized by Apple. It is checked once more before it opens.
 
             macOS will ask for your password, as it does for any installer. \(AppInfo.name) reopens \
             itself once the install has finished, and stays as it is if you cancel.
@@ -118,13 +182,40 @@ public enum UpdatePresenter {
         alert.buttons[1].keyEquivalent = "\u{1b}"
 
         guard runModal(alert) == .alertFirstButtonReturn else {
-            try? FileManager.default.removeItem(at: package)
+            UpdateInstaller.discard(package)
             return
         }
 
-        NSWorkspace.shared.open(package)
-        UpdateRelauncher.relaunchWhenInstalled {
-            HUD.shared.show("Update installed — reopening \(AppInfo.name)")
+        // However long the alert above was open, the package sat in a folder this user can write
+        // to. Everything is checked again, and Installer is handed the file the moment that passes.
+        let window = UpdateProgressWindow()
+        window.show(title: "Checking \(AppInfo.name) \(release.version.displayString)")
+        window.update(.verifying)
+        let check = Task { await UpdateInstaller.recheck(package) }
+        window.onCancel = { check.cancel() }
+
+        Task { @MainActor in
+            let failure = await check.value
+            window.close()
+            switch failure {
+            case .none:
+                break
+            case .some(.cancelled):
+                return
+            case .some(let failure):
+                presentDownloadFailure(failure, release: release)
+                return
+            }
+
+            guard NSWorkspace.shared.open(package.url) else {
+                UpdateInstaller.discard(package)
+                presentDownloadFailure(.couldNotOpen, release: release)
+                return
+            }
+            // The folder stays until Installer is done with it; the watcher removes it.
+            UpdateRelauncher.relaunchWhenInstalled(removingWhenDone: package.folder) {
+                HUD.shared.show("Update installed — reopening \(AppInfo.name)")
+            }
         }
     }
 
@@ -193,10 +284,18 @@ public enum UpdatePresenter {
     /// An accessory app has no Dock presence, so an alert raised from the menu bar can open behind
     /// whatever the user was working in. Lifting the activation policy for the alert's lifetime is
     /// the same trick the settings window uses.
-    private static func runModal(_ alert: NSAlert) -> NSApplication.ModalResponse {
+    ///
+    /// Without `takingFocus`, activation is only *requested*: macOS grants it when the app in front
+    /// is not in use and declines it when someone is typing. The alert is still ordered in front
+    /// either way, so it is seen — it just does not take the keyboard from whoever has it.
+    private static func runModal(_ alert: NSAlert, takingFocus: Bool = true) -> NSApplication.ModalResponse {
         let previousPolicy = NSApp.activationPolicy()
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        if takingFocus {
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            NSApp.activate()
+        }
         defer { NSApp.setActivationPolicy(previousPolicy) }
 
         alert.window.orderFrontRegardless()

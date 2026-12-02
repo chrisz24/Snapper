@@ -8,7 +8,8 @@
 #   ./scripts/setup-developer-id.sh request              # makes a key and a CSR to upload
 #   ./scripts/setup-developer-id.sh import <file.cer>    # imports what Apple gives back
 #
-# The private key never leaves this machine — Apple only ever sees the CSR.
+# The private key never leaves this machine — Apple only ever sees the CSR — and once imported it
+# lives only in the keychain: the key file `request` wrote is deleted.
 #
 # The identity lives in its own keychain, separate from the self-signed one, so `make cert-remove`
 # cannot take the distribution key with it.
@@ -51,7 +52,97 @@ trap cleanup EXIT INT TERM
 bold() { printf '\033[1m%s\033[0m\n' "$1"; }
 die()  { printf '\033[31m%s\033[0m\n' "$1" >&2; exit 1; }
 
+# Everything this script writes — keys, CSRs, the keychain password — is for this user's eyes only,
+# from the moment it is created rather than after a chmod.
+umask 077
 mkdir -p "$SIGN_DIR"; chmod 700 "$SIGN_DIR"
+
+# The keychain locks after an hour without use and whenever the Mac sleeps. `make` unlocks it right
+# before each signing step, so builds never notice; a keychain that never locks leaves the Developer
+# ID key usable by anything that asks for as long as the Mac is up.
+LOCK_AFTER=3600
+
+# The programs allowed to use the private keys without asking — rather than `-A`, which allows any
+# program at all. The partition list set after import does the same job on current macOS; this is
+# the access list the older code paths still consult.
+SIGNING_TOOLS=(/usr/bin/codesign /usr/bin/productsign /usr/bin/productbuild /usr/bin/pkgbuild)
+
+KCPASS=""
+
+# Runs one `security` subcommand with its arguments read from stdin instead of its command line.
+# Every command that carries the keychain password goes through here: an argument list is visible
+# to every process on the machine through `ps`, stdin is not, and printf is a shell builtin, so the
+# password never reaches an argument list on this side either. Interactive mode splits its input on
+# whitespace, so no argument may contain any — true of the generated password and the keychain name.
+security_with_secret() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      *[[:space:]]*) die "Internal error: an argument to 'security $1' contains whitespace." ;;
+    esac
+  done
+  printf '%s\n' "$*" | security -i
+}
+
+# The user keychain search list, one path per line, without the indentation and quotes `security`
+# puts around each entry. Always read line by line and never word-split: a path may contain spaces.
+search_list() {
+  security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//'
+}
+
+# Whether a search-list entry is this keychain, compared exactly. A substring match would also
+# claim any other keychain whose name merely contains this one's.
+is_this_keychain() {
+  case "$1" in
+    "$KEYCHAIN"|"$KEYCHAIN-db"|"$HOME/Library/Keychains/$KEYCHAIN"|"$HOME/Library/Keychains/$KEYCHAIN-db")
+      return 0 ;;
+  esac
+  return 1
+}
+
+in_search_list() {
+  local entry
+  while IFS= read -r entry; do
+    if is_this_keychain "$entry"; then return 0; fi
+  done < <(search_list)
+  return 1
+}
+
+# Puts this keychain last in the search list and every other entry back exactly as it was. Last,
+# not first: the login keychain must stay first or system services (iMessage/IDS sign-in via akd)
+# search this signing keychain first, which broke Messages sign-in.
+add_to_search_list() {
+  local entry
+  local -a others=()
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    if ! is_this_keychain "$entry"; then others+=("$entry"); fi
+  done < <(search_list)
+  # ${others[@]+...} because the bash macOS ships treats an empty array as unset under `set -u`.
+  security list-keychains -d user -s ${others[@]+"${others[@]}"} "$KEYCHAIN"
+}
+
+# The keychain file itself, whether or not it is in the search list. Current macOS adds `-db`.
+keychain_file() {
+  local base="$HOME/Library/Keychains/$KEYCHAIN"
+  if [ -f "$base-db" ]; then
+    echo "$base-db"
+  elif [ -f "$base" ]; then
+    echo "$base"
+  fi
+}
+
+# Overwrites a file before unlinking it. On APFS that does not promise the old blocks are gone, but
+# it is the most a script can do — and the file no longer sitting at a known path is what matters.
+shred_file() {
+  local file="$1" size
+  [ -f "$file" ] || return 0
+  size="$(stat -f %z "$file")"
+  if [ "$size" -gt 0 ]; then
+    dd if=/dev/urandom of="$file" bs="$size" count=1 conv=notrunc 2>/dev/null || true
+  fi
+  rm -f "$file"
+}
 
 # ---------------------------------------------------------------- request
 
@@ -74,7 +165,8 @@ request() {
 
   echo
   bold "==> generating a 2048-bit key and a certificate signing request"
-  # Apple's portal rejects anything other than 2048-bit RSA.
+  # Apple's portal rejects anything other than 2048-bit RSA. The key is written unencrypted, readable
+  # only by you, and only until `import` has moved it into the keychain — which then deletes it.
   openssl req -new -newkey rsa:2048 -nodes -sha256 \
     -keyout "$KEYFILE" -out "$CSRFILE" \
     -subj "/emailAddress=$email/CN=$name/C=US" 2>/dev/null
@@ -142,7 +234,17 @@ import() {
        [[ "$reply" =~ ^[Yy]$ ]] || die "Stopped." ;;
   esac
   echo "  kind: Developer ID $KIND"
-  [ -f "$KEYFILE" ] || die "No private key at $KEYFILE — run '$0 request $KIND' first."
+  if [ ! -f "$KEYFILE" ]; then
+    # A successful import deletes the key file, so its absence may only mean this certificate is
+    # already in the keychain. Matched by fingerprint, which is what find-identity prints.
+    local sha1
+    sha1="$(openssl x509 -in "$WORK/cert.pem" -noout -fingerprint -sha1 2>/dev/null | sed -e 's/.*=//' -e 's/://g')"
+    if [ -n "$sha1" ] && security find-identity -p basic "$KEYCHAIN" 2>/dev/null | grep -i "$sha1" >/dev/null; then
+      bold "This certificate is already imported into $KEYCHAIN — nothing to do."
+      return 0
+    fi
+    die "No private key at $KEYFILE — run '$0 request $KIND' first."
+  fi
 
   # Fail early rather than after importing: a key/certificate mismatch is the usual outcome of
   # re-running 'request' between downloading and importing.
@@ -160,34 +262,24 @@ import() {
     -passout pass:transient -name "Snapper Developer ID $KIND" \
     -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 2>/dev/null
 
-  local kcpass
-  # Tested by looking at the search list rather than with `security show-keychain-info`, which
-  # raises a GUI password prompt when the keychain is locked or missing.
-  if [ -f "$PWFILE" ] && security list-keychains -d user | grep -q "$KEYCHAIN"; then
-    kcpass="$(cat "$PWFILE")"
-    security unlock-keychain -p "$kcpass" "$KEYCHAIN"
-  else
-    bold "==> creating keychain $KEYCHAIN"
-    kcpass="$(openssl rand -base64 48 | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-32)"
-    [ "${#kcpass}" -eq 32 ] || die "Could not generate a keychain password."
-    printf '%s' "$kcpass" > "$PWFILE"; chmod 600 "$PWFILE"
-    security delete-keychain "$KEYCHAIN" 2>/dev/null || true
-    security create-keychain -p "$kcpass" "$KEYCHAIN"
-    security set-keychain-settings "$KEYCHAIN"        # never auto-lock
-    security unlock-keychain -p "$kcpass" "$KEYCHAIN"
-
-    local existing
-    existing="$(security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//' | grep -v "$KEYCHAIN" || true)"
-    # shellcheck disable=SC2086
-    security list-keychains -d user -s "$KEYCHAIN" $existing
-  fi
+  open_keychain
 
   bold "==> importing the identity"
-  security import "$WORK/identity.p12" -k "$KEYCHAIN" -P transient -T /usr/bin/codesign -A >/dev/null
-  # Authorises codesign up front so no modal dialog interrupts a build.
-  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpass" "$KEYCHAIN" >/dev/null 2>&1
+  local tool
+  local -a trusted=()
+  for tool in "${SIGNING_TOOLS[@]}"; do
+    if [ -x "$tool" ]; then trusted+=(-T "$tool"); fi
+  done
+  security import "$WORK/identity.p12" -k "$KEYCHAIN" -P transient ${trusted[@]+"${trusted[@]}"} >/dev/null
+  # Authorises Apple's signing tools up front so no modal dialog interrupts a build.
+  security_with_secret set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPASS" "$KEYCHAIN" >/dev/null 2>&1
 
-  ensure_intermediate "$kcpass"
+  # The key is in the keychain now, encrypted and behind the access list above. The PEM copy on
+  # disk is neither, and nothing needs it any more.
+  shred_file "$KEYFILE"
+  echo "  deleted $KEYFILE — the key now lives only in $KEYCHAIN"
+
+  ensure_intermediate "$KCPASS"
 
   echo
   bold "==> identities now available"
@@ -215,6 +307,54 @@ import() {
     echo "  make release      # test, notarize, package, publish"
   fi
   echo
+}
+
+# Unlocks the distribution keychain into KCPASS, creating it only if there is no keychain at all. It
+# may already hold the other Developer ID identity, so an existing keychain is never thrown away to
+# make a new one without asking first.
+#
+# Whether it exists is read from the file rather than from `security show-keychain-info`, which
+# raises a GUI password prompt when the keychain is locked or missing — and rather than from the
+# search list, which other tools sometimes rewrite and which says nothing about the file.
+open_keychain() {
+  if [ -z "$(keychain_file)" ]; then
+    create_keychain
+    return
+  fi
+
+  if [ -f "$PWFILE" ]; then
+    KCPASS="$(cat "$PWFILE")"
+    security_with_secret unlock-keychain -p "$KCPASS" "$KEYCHAIN" \
+      || die "Could not unlock $KEYCHAIN with the password saved in $PWFILE."
+    # Applied again so a keychain made before it locked itself picks the setting up.
+    security set-keychain-settings -l -u -t "$LOCK_AFTER" "$KEYCHAIN"
+    if ! in_search_list; then
+      echo "  $KEYCHAIN had dropped out of the keychain search list — adding it back"
+      add_to_search_list
+    fi
+    return
+  fi
+
+  printf '  \033[33mwarning\033[0m: %s exists, but its password file is missing:\n' "$KEYCHAIN"
+  echo "    $PWFILE"
+  echo "  Without it the keychain cannot be unlocked here. Replacing it deletes every identity"
+  echo "  inside — including the other Developer ID certificate, if you have imported it."
+  read -r -p "  Delete $KEYCHAIN and create an empty one? [y/N] " reply
+  [[ "$reply" =~ ^[Yy]$ ]] \
+    || die "Left alone. Restore $PWFILE, or remove the keychain yourself in Keychain Access."
+  security delete-keychain "$KEYCHAIN"
+  create_keychain
+}
+
+create_keychain() {
+  bold "==> creating keychain $KEYCHAIN"
+  KCPASS="$(openssl rand -base64 48 | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-32)"
+  [ "${#KCPASS}" -eq 32 ] || die "Could not generate a keychain password."
+  printf '%s' "$KCPASS" > "$PWFILE"; chmod 600 "$PWFILE"
+  security_with_secret create-keychain -p "$KCPASS" "$KEYCHAIN"
+  security set-keychain-settings -l -u -t "$LOCK_AFTER" "$KEYCHAIN"
+  security_with_secret unlock-keychain -p "$KCPASS" "$KEYCHAIN"
+  add_to_search_list
 }
 
 # Without Apple's intermediate certificate, codesign cannot build a chain to a trusted root and
@@ -254,15 +394,23 @@ ensure_intermediate() {
 
 status() {
   bold "keychain"
-  if security list-keychains -d user | grep -q "$KEYCHAIN"; then
+  if [ -z "$(keychain_file)" ]; then
+    echo "  $KEYCHAIN does not exist yet"
+  elif in_search_list; then
     echo "  $KEYCHAIN is in the search list"
   else
-    echo "  $KEYCHAIN does not exist yet"
+    echo "  $KEYCHAIN exists but is not in the search list — '$0 import' puts it back"
   fi
-  bold "keys"
+  bold "keys waiting for a certificate"
+  # An imported key is deleted from disk and lives only in the keychain, so "none" here is the
+  # normal state once both certificates are imported; the identities below say what is usable.
   for kind in application installer; do
     local f="$SIGN_DIR/developer-id-$kind.key"
-    [ -f "$f" ] && echo "  $kind: $f" || echo "  $kind: none — run '$0 request $kind'"
+    if [ -f "$f" ]; then
+      echo "  $kind: $f"
+    else
+      echo "  $kind: none — run '$0 request $kind' if its identity is not listed below"
+    fi
   done
   bold "identities that can sign code (the app)"
   security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^ *[0-9]) /  /p' \

@@ -77,7 +77,9 @@ public enum TextRecognizer {
 
         let observations = try await request.perform(on: working)
         let lines = observations.map(recognizedLine(from:))
-        let text = TextAssembler.assemble(lines, options: options.assembly)
+        var assembly = options.assembly
+        assembly.imageAspectRatio = CGFloat(working.width) / CGFloat(max(1, working.height))
+        let text = TextAssembler.assemble(lines, options: assembly)
 
         let confidences = lines.map(\.confidence)
         let average = confidences.isEmpty ? 0 : confidences.reduce(0, +) / Float(confidences.count)

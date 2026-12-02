@@ -1,4 +1,5 @@
 import AppKit
+import Security
 
 /// Brings Snapper back once an update has actually been installed.
 ///
@@ -9,7 +10,8 @@ import AppKit
 /// left to the user.
 ///
 /// So the running copy stays up and watches the build number recorded in its own bundle on disk.
-/// Installer replacing the bundle changes that number, which is the signal to relaunch into the new
+/// Installer replacing the bundle changes that number, and once the new bundle's signature also
+/// validates — proof that it has been written in full — that is the signal to relaunch into the new
 /// copy. A cancelled install never changes it, so nothing happens and the old copy simply carries
 /// on — better than having quit for an update that never arrived.
 ///
@@ -60,8 +62,33 @@ public enum UpdateRelauncher {
         return bundles
     }
 
+    /// Whether a bundle on disk carries a complete, valid code signature.
+    ///
+    /// A changed build number is not, on its own, a finished install. Installer writes the bundle
+    /// file by file and Info.plist can land before the executable does, so relaunching on the first
+    /// change could start a half-written app. The signature covers the executable, Info.plist and
+    /// every resource together, so it only validates once all of them are the new ones.
+    ///
+    /// Hashes the whole bundle, so it runs off the main actor.
+    public nonisolated static func hasValidSignature(_ bundle: URL) async -> Bool {
+        await Task.detached(priority: .utility) {
+            var code: SecStaticCode?
+            guard SecStaticCodeCreateWithPath(bundle as CFURL, [], &code) == errSecSuccess,
+                  let code else { return false }
+            let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode
+                                   | kSecCSStrictValidate)
+            return SecStaticCodeCheckValidity(code, flags, nil) == errSecSuccess
+        }.value
+    }
+
     /// Starts watching for an installed update.
-    public static func relaunchWhenInstalled(onRelaunch: (() -> Void)? = nil) {
+    ///
+    /// `leftovers` is the downloaded package's folder. Installer reads the package for as long as
+    /// it runs, so the folder cannot go when the package is handed over; it goes here instead, once
+    /// the install has visibly finished or the wait has given up. If Installer is still open at
+    /// that point it is left for a later sweep, rather than pulled out from under it.
+    public static func relaunchWhenInstalled(removingWhenDone leftovers: URL? = nil,
+                                             onRelaunch: (() -> Void)? = nil) {
         guard !watching else { return }
         let bundles = bundlesToWatch(running: Bundle.main.bundleURL,
                                      installLocation: installLocation)
@@ -83,18 +110,34 @@ public enum UpdateRelauncher {
                 for bundle in bundles {
                     let now = installedBuild(at: bundle)
                     guard now != before[bundle] ?? nil, now != nil else { continue }
+                    // Changed, but possibly only part-way through being written. Checked again on
+                    // the next tick until the whole bundle validates.
+                    guard await hasValidSignature(bundle) else { continue }
+
                     watching = false
+                    if let leftovers { UpdateInstaller.removeDownloadFolder(leftovers) }
                     onRelaunch?()
                     // A beat so the message is on screen before the process goes.
                     try? await Task.sleep(for: .milliseconds(700))
                     // The bundle that changed, not the one that was running: after an install to
                     // /Applications those are different, and reopening the running copy would
                     // start the old version over again.
-                    PermissionsChecker.relaunch(bundle)
+                    PermissionsChecker.relaunch(bundle) { _ in
+                        HUD.shared.show("\(AppInfo.name) was updated — reopen it to use the new version",
+                                        style: .info, duration: 6)
+                    }
                     return
                 }
             }
             watching = false
+            if let leftovers, !installerIsRunning {
+                UpdateInstaller.removeDownloadFolder(leftovers)
+            }
         }
+    }
+
+    /// Whether macOS's Installer app is open, which means a package may still be in use.
+    private static var installerIsRunning: Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.installer").isEmpty
     }
 }

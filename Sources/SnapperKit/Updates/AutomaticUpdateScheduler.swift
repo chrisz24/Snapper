@@ -42,11 +42,19 @@ final class AutomaticUpdateScheduler {
         }
     }
 
+    /// Which check `check` refers to. A check abandoned by `stop()` can still be running when
+    /// `start()` begins a new one, and when it finishes it must not clear the new one's handle —
+    /// that would let the next poll or wake start a second, overlapping check.
+    private var generation = 0
+
     private func checkNow() {
         guard check == nil else { return }
+        generation += 1
+        let mine = generation
         check = Task { [weak self, action] in
             await action()
-            self?.check = nil
+            guard let self, self.generation == mine else { return }
+            self.check = nil
         }
     }
 
@@ -55,6 +63,7 @@ final class AutomaticUpdateScheduler {
         loop = nil
         check?.cancel()
         check = nil
+        generation += 1
         if let wakeObserver { center.removeObserver(wakeObserver) }
         wakeObserver = nil
     }

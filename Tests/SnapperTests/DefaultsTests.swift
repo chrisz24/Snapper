@@ -23,7 +23,7 @@ enum DefaultsTests {
             }
             Harness.test("setup has not been seen on a fresh install") {
                 let suite = "snapper.tests.setup.\(UUID().uuidString)"
-                guard let defaults = UserDefaults(suiteName: suite) else { return }
+                let defaults = try Harness.require(UserDefaults(suiteName: suite), "a test defaults suite")
                 defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
                 MainActor.assumeIsolated {
                     Harness.expect(!SettingsStore(defaults: defaults).hasCompletedSetup)
@@ -44,7 +44,7 @@ enum DefaultsTests {
             Harness.test("the menu bar icon is shown by default") {
                 // Off by default would make a fresh install look like it had never launched.
                 let suite = "snapper.tests.menubar.\(UUID().uuidString)"
-                guard let defaults = UserDefaults(suiteName: suite) else { return }
+                let defaults = try Harness.require(UserDefaults(suiteName: suite), "a test defaults suite")
                 defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
                 MainActor.assumeIsolated {
                     Harness.expect(SettingsStore(defaults: defaults).showMenuBarIcon)
@@ -55,7 +55,7 @@ enum DefaultsTests {
                 // ⇧⌘O is asked for text. Previewing a screenshot nobody asked for reads as the app
                 // having taken one behind your back.
                 let suite = "snapper.tests.ocr.\(UUID().uuidString)"
-                guard let defaults = UserDefaults(suiteName: suite) else { return }
+                let defaults = try Harness.require(UserDefaults(suiteName: suite), "a test defaults suite")
                 defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
                 MainActor.assumeIsolated {
                     let store = SettingsStore(defaults: defaults)
@@ -67,7 +67,7 @@ enum DefaultsTests {
 
             Harness.test("captures are not saved automatically by default") {
                 let suite = "snapper.tests.settings.\(UUID().uuidString)"
-                guard let defaults = UserDefaults(suiteName: suite) else { return }
+                let defaults = try Harness.require(UserDefaults(suiteName: suite), "a test defaults suite")
                 defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
                 MainActor.assumeIsolated {
                     let store = SettingsStore(defaults: defaults)
@@ -80,7 +80,7 @@ enum DefaultsTests {
         Harness.suite("Binding storage") {
             Harness.test("setting a shortcut equal to the default stores no override") {
                 let suite = "snapper.tests.bindings.\(UUID().uuidString)"
-                guard let defaults = UserDefaults(suiteName: suite) else { return }
+                let defaults = try Harness.require(UserDefaults(suiteName: suite), "a test defaults suite")
                 defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
 
                 MainActor.assumeIsolated {
@@ -94,7 +94,7 @@ enum DefaultsTests {
 
             Harness.test("a genuine customisation is stored and survives a reload") {
                 let suite = "snapper.tests.bindings.\(UUID().uuidString)"
-                guard let defaults = UserDefaults(suiteName: suite) else { return }
+                let defaults = try Harness.require(UserDefaults(suiteName: suite), "a test defaults suite")
                 defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
 
                 MainActor.assumeIsolated {
@@ -109,7 +109,7 @@ enum DefaultsTests {
 
             Harness.test("an override that merely restates the default is dropped on load") {
                 let suite = "snapper.tests.bindings.\(UUID().uuidString)"
-                guard let defaults = UserDefaults(suiteName: suite) else { return }
+                let defaults = try Harness.require(UserDefaults(suiteName: suite), "a test defaults suite")
                 defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
 
                 // Written directly, as an older build would have stored it.

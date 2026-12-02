@@ -7,19 +7,24 @@ public struct FilenameContext: Sendable {
     public var pixelWidth: Int
     public var pixelHeight: Int
     public var modeName: String
+    /// The clock the date and time tokens are read in — the user's own, except in tests, which
+    /// pin it so the expected date does not roll over in zones far from UTC.
+    public var timeZone: TimeZone
 
     public init(
         date: Date = Date(),
         appName: String? = nil,
         pixelWidth: Int = 0,
         pixelHeight: Int = 0,
-        modeName: String = "Screenshot"
+        modeName: String = "Screenshot",
+        timeZone: TimeZone = .current
     ) {
         self.date = date
         self.appName = appName
         self.pixelWidth = pixelWidth
         self.pixelHeight = pixelHeight
         self.modeName = modeName
+        self.timeZone = timeZone
     }
 }
 
@@ -47,6 +52,7 @@ public enum FilenameTemplate {
         func formatted(_ format: String) -> String {
             let formatter = DateFormatter()
             formatter.locale = calendarLocale
+            formatter.timeZone = context.timeZone
             formatter.dateFormat = format
             return formatter.string(from: context.date)
         }
@@ -75,6 +81,11 @@ public enum FilenameTemplate {
         return cleaned.isEmpty ? sanitize("\(context.modeName) \(date) at \(time)") : cleaned
     }
 
+    /// The longest basename produced, in UTF-8 bytes. APFS allows 255 for the whole name, and the
+    /// extension plus a " 999" uniqueness suffix need room after it. A template that expanded past
+    /// the limit made every automatic save fail.
+    public static let maximumBasenameBytes = 240
+
     /// Strips characters that are illegal or hostile in a filename, and collapses the runs of
     /// whitespace that an empty token like `{app}` leaves behind.
     public static func sanitize(_ name: String) -> String {
@@ -90,13 +101,32 @@ public enum FilenameTemplate {
                 result.unicodeScalars.append(scalar)
             }
         }
-        // Leading dots would make the file invisible in Finder.
-        while result.hasPrefix(".") { result.removeFirst() }
-        let collapsed = result
+        var collapsed = result
             .components(separatedBy: .whitespaces)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-        return collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Leading dots would make the file invisible in Finder (and kept it out of the scratch
+        // folder's pruning). Stripped after the whitespace, and repeatedly: stripping first let
+        // " .name" through, since the dot only became leading once the space had gone.
+        while let first = collapsed.first, first == "." || first.isWhitespace {
+            collapsed.removeFirst()
+        }
+        return truncated(collapsed, toBytes: maximumBasenameBytes)
+    }
+
+    /// Cuts on a character boundary, so a multi-byte character is never split in half.
+    static func truncated(_ name: String, toBytes limit: Int) -> String {
+        guard name.utf8.count > limit else { return name }
+        var result = ""
+        var bytes = 0
+        for character in name {
+            let size = String(character).utf8.count
+            guard bytes + size <= limit else { break }
+            result.append(character)
+            bytes += size
+        }
+        return result.trimmingCharacters(in: .whitespaces)
     }
 
     /// Appends " 2", " 3", … until the name is free, matching Finder's convention.

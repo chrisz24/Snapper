@@ -14,6 +14,11 @@ public final class PreviewController: NSObject, NSMenuDelegate {
     private var remaining: TimeInterval = 0
     private var total: TimeInterval = 0
     private var currentResult: CaptureResult?
+    /// Tracked here, not read from the model, so a menu closing or a drag ending can tell whether
+    /// the pointer is still resting on the preview before restarting the clock.
+    private var isHovering = false
+    /// Polls for the end of a drag-out; SwiftUI's `onDrag` reports only the start.
+    private var dragWatcher: Timer?
     /// The screen chosen when the preview was shown. Remembered rather than re-queried, so a
     /// pointer that wanders afterwards cannot move the goalposts.
     private var targetScreen: NSScreen?
@@ -44,14 +49,23 @@ public final class PreviewController: NSObject, NSMenuDelegate {
 
     // MARK: - Presentation
 
-    public func show(_ result: CaptureResult) {
+    /// With no thumbnail there is nothing to dismiss by hand, so "until dismissed" would leave the
+    /// keys grabbed indefinitely. The quick-action window falls back to this instead.
+    static let durationWithoutThumbnail: TimeInterval = 5
+
+    /// Shows the preview. `grabsKeys` false shows it without taking any shortcuts — for when a
+    /// Snapper window of its own (the text review panel) has the keyboard, where a grabbed ⌘C
+    /// would copy the image instead of the selected text.
+    public func show(_ result: CaptureResult, grabsKeys: Bool = true) {
         // A new capture supersedes whatever was on screen, releasing its keys first.
         dismiss(animated: false)
 
         guard settings.showPreview else {
-            // Even with the thumbnail off, the quick-action window should still apply.
-            startSession(for: result)
-            scheduleExpiry()
+            // Even with the thumbnail off, the quick-action window should still apply — and it
+            // needs the capture to act on, or every grabbed key is swallowed for nothing.
+            self.currentResult = result
+            if grabsKeys { startSession(for: result) }
+            scheduleExpiry(maximum: Self.durationWithoutThumbnail)
             return
         }
 
@@ -59,8 +73,11 @@ public final class PreviewController: NSObject, NSMenuDelegate {
         let model = PreviewModel(image: NSImage(cgImage: result.image, size: result.pointSize))
         model.isTextCapture = result.mode.isForOCR
         model.showsCountdown = settings.previewDuration > 0
-        model.hints = hints()
+        model.hints = grabsKeys ? hints(for: result) : []
         model.dragURL = result.fileURL
+        model.onDragStart = { [weak self] in
+            self?.pauseForDrag()
+        }
         model.onClick = { [weak self] in
             guard let self, let current = self.currentResult else { return }
             self.onOpen?(current)
@@ -109,16 +126,26 @@ public final class PreviewController: NSObject, NSMenuDelegate {
         self.model = model
         self.currentResult = result
 
-        startSession(for: result)
+        if grabsKeys { startSession(for: result) }
         scheduleExpiry()
     }
 
     public func dismiss(animated: Bool = true) {
         ticker?.invalidate()
         ticker = nil
+        dragWatcher?.invalidate()
+        dragWatcher = nil
         session?.invalidate()
         session = nil
         currentResult = nil
+        isHovering = false
+
+        // The outgoing panel keeps reporting hover while it slides away, and its hover-exit used
+        // to start a ticker for whatever preview came next.
+        model?.onHoverChange = nil
+        model?.onClick = nil
+        model?.onClose = nil
+        model?.onDragStart = nil
 
         guard let panel else {
             model = nil
@@ -146,10 +173,19 @@ public final class PreviewController: NSObject, NSMenuDelegate {
         }
     }
 
-    /// Keeps the on-screen thumbnail in step after an action rewrites the file.
-    public func update(with result: CaptureResult) {
+    /// Keeps the on-screen thumbnail in step after an action moves or rewrites its file — but only
+    /// if it is still showing that capture. An action run on an older capture (from a menu left
+    /// open as a new one arrived) must not swap the newer preview's capture for the old one.
+    public func update(with result: CaptureResult, replacing previous: URL) {
+        guard currentResult?.fileURL == previous else { return }
         currentResult = result
         model?.dragURL = result.fileURL
+    }
+
+    /// Dismisses the preview only if it is showing this capture.
+    public func dismiss(ifShowing url: URL) {
+        guard currentResult?.fileURL == url else { return }
+        dismiss()
     }
 
     // MARK: - Quick actions
@@ -160,13 +196,18 @@ public final class PreviewController: NSObject, NSMenuDelegate {
             guard let self, let current = self.currentResult else { return }
             self.onAction?(action, current)
         }
+        // Once the keys have been handed back the preview is still useful with the mouse, but it
+        // must stop claiming shortcuts it no longer holds.
+        session.onExpire = { [weak self] in
+            self?.model?.hints = []
+        }
         self.session = session
 
         switch settings.quickActionActivation {
         case .global:
             session.grabKeys()
             if settings.releaseOnAppSwitch {
-                session.releaseOnAppSwitch()
+                session.releaseWhenUserMovesOn()
             }
         case .hoverOnly:
             break // grabbed on hover instead
@@ -182,18 +223,20 @@ public final class PreviewController: NSObject, NSMenuDelegate {
     }
 
     public func menuDidClose(_ menu: NSMenu) {
-        guard panel != nil, remaining > 0, settings.previewDuration > 0 else { return }
-        startTicker()
+        resumeCountdownIfIdle()
     }
 
     private func handleHover(_ hovering: Bool) {
+        guard panel != nil else { return }
+        isHovering = hovering
+
         // Hovering means the user is still deciding — stop the clock rather than yanking the
         // thumbnail out from under the pointer.
         if hovering {
             ticker?.invalidate()
             ticker = nil
-        } else if remaining > 0, settings.previewDuration > 0 {
-            startTicker()
+        } else {
+            resumeCountdownIfIdle()
         }
 
         if settings.quickActionActivation == .hoverOnly {
@@ -201,9 +244,47 @@ public final class PreviewController: NSObject, NSMenuDelegate {
         }
     }
 
+    /// Restarts the clock only when nothing is holding it: not while the pointer rests on the
+    /// preview (Esc out of the menu without moving), and not while a drag-out is in flight (the
+    /// pointer leaves the panel the moment a drag starts, and expiring mid-drag released the
+    /// panel the drag came from).
+    private func resumeCountdownIfIdle() {
+        guard panel != nil, !isHovering, dragWatcher == nil,
+              remaining > 0, settings.previewDuration > 0 else { return }
+        startTicker()
+    }
+
+    private func pauseForDrag() {
+        ticker?.invalidate()
+        ticker = nil
+        dragWatcher?.invalidate()
+        dragWatcher = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard NSEvent.pressedMouseButtons == 0 else { return }
+                timer.invalidate()
+                guard let self else { return }
+                self.dragWatcher = nil
+                self.resumeCountdownIfIdle()
+            }
+        }
+        if let dragWatcher { RunLoop.main.add(dragWatcher, forMode: .common) }
+    }
+
     // MARK: - Right-click menu
 
     /// Everything the quick-action shortcuts can do, reachable without remembering any of them.
+    /// What a menu item was built for. The capture is captured with it: resolving it when the item
+    /// is chosen meant a capture that landed while the menu was open — a full-screen grab, an OCR
+    /// image — was the one deleted or copied.
+    private final class MenuChoice: NSObject {
+        let action: QuickAction
+        let result: CaptureResult
+        init(action: QuickAction, result: CaptureResult) {
+            self.action = action
+            self.result = result
+        }
+    }
+
     private func buildContextMenu() -> NSMenu? {
         guard let result = currentResult else { return nil }
 
@@ -211,52 +292,56 @@ public final class PreviewController: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         menu.delegate = self
 
+        // Every action is offered here whether or not its shortcut is switched on — the switch in
+        // Settings governs the key grab, and the menu is the way in that needs no key at all.
         let primary: [QuickAction] = [.copyImage, .ocr, .saveAs, .saveToDefault,
                                       .markup, .openInPreview, .revealInFinder]
         for action in primary {
-            guard bindings.isEnabled(action) else { continue }
             if action.requiresSavedFile && result.isTemporary { continue }
-            menu.addItem(item(for: action))
+            menu.addItem(item(for: action, result: result))
         }
 
         menu.addItem(.separator())
-        menu.addItem(item(for: .delete))
-        menu.addItem(item(for: .dismiss))
+        menu.addItem(item(for: .delete, result: result))
+        menu.addItem(item(for: .dismiss, result: result))
         return menu
     }
 
-    private func item(for action: QuickAction) -> NSMenuItem {
+    private func item(for action: QuickAction, result: CaptureResult) -> NSMenuItem {
         let hotkey = bindings.hotkey(for: action)
+        // Only a shortcut that is actually live is shown beside its item.
+        let showsShortcut = bindings.isEnabled(action)
         let menuItem = NSMenuItem(
             title: action.title,
             action: #selector(contextMenuItemSelected(_:)),
-            keyEquivalent: hotkey.keyEquivalentString
+            keyEquivalent: showsShortcut ? hotkey.keyEquivalentString : ""
         )
-        menuItem.keyEquivalentModifierMask = hotkey.modifiers
+        menuItem.keyEquivalentModifierMask = showsShortcut ? hotkey.modifiers : []
         menuItem.target = self
-        menuItem.representedObject = action.rawValue
+        menuItem.representedObject = MenuChoice(action: action, result: result)
         menuItem.isEnabled = true
         return menuItem
     }
 
     @objc private func contextMenuItemSelected(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let action = QuickAction(rawValue: raw),
-              let result = currentResult
-        else { return }
+        guard let choice = sender.representedObject as? MenuChoice else { return }
 
         // Dismiss first, so the preview gets out of the way the moment a choice is made rather
-        // than lingering behind whatever the action opens.
-        dismiss()
+        // than lingering behind whatever the action opens — but only if it is still the preview
+        // this menu belonged to.
+        if currentResult?.fileURL == choice.result.fileURL {
+            dismiss()
+        }
 
-        guard action != .dismiss else { return }
-        onAction?(action, result)
+        guard choice.action != .dismiss else { return }
+        onAction?(choice.action, choice.result)
     }
 
     // MARK: - Countdown
 
-    private func scheduleExpiry() {
+    private func scheduleExpiry(maximum: TimeInterval? = nil) {
         total = settings.previewDuration
+        if let maximum, total <= 0 || total > maximum { total = maximum }
         remaining = total
         model?.progress = 1
 
@@ -286,9 +371,15 @@ public final class PreviewController: NSObject, NSMenuDelegate {
 
     // MARK: - Geometry
 
-    private func hints() -> [PreviewModel.Hint] {
-        QuickAction.advertised.compactMap { action in
-            guard bindings.isEnabled(action) else { return nil }
+    /// The advertised three by name, then a count of anything else that will be grabbed, with the
+    /// full list on hover. Naming only three while grabbing eight was the opposite of honest.
+    private func hints(for result: CaptureResult) -> [PreviewModel.Hint] {
+        let grabbed = QuickAction.allCases.filter { action in
+            bindings.isEnabled(action) && !(action.requiresSavedFile && result.isTemporary)
+        }
+
+        var hints: [PreviewModel.Hint] = QuickAction.advertised.compactMap { action in
+            guard grabbed.contains(action) else { return nil }
             let label: String = switch action {
             case .copyImage: "Copy"
             case .saveAs: "Save"
@@ -297,6 +388,16 @@ public final class PreviewController: NSObject, NSMenuDelegate {
             }
             return PreviewModel.Hint(shortcut: bindings.hotkey(for: action).displayString, label: label)
         }
+
+        let others = grabbed.filter { !QuickAction.advertised.contains($0) }
+        if !others.isEmpty {
+            let list = others
+                .map { "\(bindings.hotkey(for: $0).displayString)  \($0.title)" }
+                .joined(separator: "\n")
+            hints.append(PreviewModel.Hint(shortcut: "+\(others.count)", label: "more",
+                                           detail: "Also taken while this preview is up:\n" + list))
+        }
+        return hints
     }
 
     private func thumbnailSize(for result: CaptureResult) -> CGSize {

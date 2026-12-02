@@ -65,9 +65,23 @@ public final class CaptureCoordinator {
 
             // Either way the file gets a readable name: a scratch capture keeps its UUID
             // otherwise, which is what a drag into Finder would be called.
-            let finished = settings.autoSaveToDisk
-                ? (try? persist(result, frontmostApp: frontmostApp)) ?? result
-                : (try? rename(result, frontmostApp: frontmostApp)) ?? result
+            let finished: CaptureResult
+            if settings.autoSaveToDisk {
+                do {
+                    finished = try persist(result, frontmostApp: frontmostApp)
+                } catch {
+                    // Said out loud: swallowing this left the capture in scratch, to be deleted in
+                    // a week, while the user believed it had been saved.
+                    let whereItIs = settings.historyEnabled
+                        ? "It is in Recent Captures until you save it."
+                        : "Save it from the preview before it closes."
+                    onError?("Could not save to \(settings.saveDirectory.lastPathComponent): "
+                             + "\(error.localizedDescription). \(whereItIs)")
+                    finished = (try? rename(result, frontmostApp: frontmostApp)) ?? result
+                }
+            } else {
+                finished = (try? rename(result, frontmostApp: frontmostApp)) ?? result
+            }
 
             if settings.autoCopyToClipboard {
                 ClipboardWriter.write(finished)
@@ -97,9 +111,12 @@ public final class CaptureCoordinator {
         )
     }
 
+    /// What a scratch capture is called before it is given its templated name.
+    static let unnamedPrefix = "capture-"
+
     private func scratchURL() -> URL {
         AppInfo.scratchDirectory
-            .appendingPathComponent("capture-\(UUID().uuidString)")
+            .appendingPathComponent("\(Self.unnamedPrefix)\(UUID().uuidString)")
             .appendingPathExtension(CaptureRequest.captureFormat.fileExtension)
     }
 
@@ -115,7 +132,9 @@ public final class CaptureCoordinator {
         )
         let basename = FilenameTemplate.render(settings.filenameTemplate, context: context)
         let format = settings.imageFormat
-        let directory = settings.saveDirectory
+        // Follows the folder if it was renamed or moved since it was chosen, rather than
+        // re-creating it at the old path.
+        let directory = settings.followMovedSaveDirectory()
 
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
@@ -170,6 +189,17 @@ public final class CaptureCoordinator {
         case .window: "Window"
         case .fullScreen: "Screen"
         case .regionForOCR: "Text"
+        }
+    }
+
+    /// The inverse of `modeName(for:)`, for captures rebuilt from history. The display index of a
+    /// full-screen grab is not recorded and no longer matters once the image exists.
+    static func mode(named name: String) -> CaptureMode {
+        switch name {
+        case "Window": .window
+        case "Screen": .fullScreen(displayIndex: 1)
+        case "Text": .regionForOCR
+        default: .region
         }
     }
 }

@@ -79,10 +79,10 @@ public enum Uninstaller {
         }
 
         items.append(Item(label: "Open at login",
-                          detail: LoginItem.isEnabled ? "registered — will be unregistered"
+                          detail: LoginItem.isRegistered ? "registered — will be unregistered"
                                                       : "not registered",
                           url: nil,
-                          exists: LoginItem.isEnabled))
+                          exists: LoginItem.isRegistered))
 
         let bundle = Bundle.main.bundleURL
         let bundleDetail: String
@@ -160,8 +160,12 @@ public enum Uninstaller {
     /// administrator prompt is owned by root, and moving it needs a password this app cannot ask for.
     public static var canTrashBundle: Bool {
         let bundle = Bundle.main.bundleURL
-        // Deleting a directory entry needs write permission on the parent, not on the bundle.
+        // Deleting a directory entry needs write permission on the parent. Moving a *directory* to
+        // another parent also rewrites its ".." entry, which needs write permission on the bundle
+        // itself — and that is what a root-owned install in an admin-writable /Applications lacks.
+        // Checking only the parent promised "moved to the Trash" for exactly that case.
         return FileManager.default.isWritableFile(atPath: bundle.deletingLastPathComponent().path)
+            && FileManager.default.isWritableFile(atPath: bundle.path)
     }
 
     private static func size(of url: URL) -> String {
@@ -185,12 +189,20 @@ public enum Uninstaller {
 
     /// Removes the lot. Call `quit()` straight afterwards: the preferences must not be written
     /// again once they have been cleared.
+    /// Posted once everything has been removed, so the running app stops writing anything back
+    /// (history, settings, the update check's timestamp) before the user gets to Quit.
+    public static let didRemoveEverything = Notification.Name("SnapperDidRemoveEverything")
+
     @MainActor
     public static func removeEverything() -> Report {
         var report = Report()
 
+        // No capture may start, and recreate the folders being removed, while this runs or while
+        // the report waits for Quit. Never resumed: the app is about to exit.
+        HotkeyManager.shared.suspendAll()
+
         // First, so the machine does not try to launch an app that is about to be in the Trash.
-        if LoginItem.isEnabled {
+        if LoginItem.isRegistered {
             switch LoginItem.setEnabled(false) {
             case .disabled: report.removed.append("Login item unregistered")
             case .failed(let why): report.failed.append("Login item: \(why)")
@@ -224,9 +236,11 @@ public enum Uninstaller {
         // The stored settings are gone from disk, but this process still holds them in memory and
         // would write them straight back on the way out. Clearing the domain here and quitting
         // without a normal teardown is what makes the removal stick.
+        SettingsStore.shared.stopPersisting()
         UserDefaults.standard.removePersistentDomain(forName: id)
         UserDefaults.standard.synchronize()
         CFPreferencesAppSynchronize(id as CFString)
+        NotificationCenter.default.post(name: didRemoveEverything, object: nil)
 
         // Screen Recording lives in a system database that no application may write to.
         if PermissionsChecker.hasScreenRecordingAccess {

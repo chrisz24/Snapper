@@ -42,23 +42,28 @@ public enum UpdateSelfTest {
         case .updateAvailable(let release):
             check("reached GitHub", true)
             check("found \(release.version.displayString)", true, "tag \(release.tag)")
+            let team = UpdateInstaller.runningTeamIdentifier
             if let asset = release.asset {
                 let size = asset.sizeLabel
                 check("has a downloadable build", true, size.isEmpty ? asset.name : "\(asset.name), \(size)")
-                if asset.name.lowercased().hasSuffix(".pkg") {
+                switch UpdateInstaller.offer(for: release, runningTeam: team) {
+                case .inPlace:
                     check("installs in place", true, "Install downloads and verifies it, then hands it to Installer")
-                } else {
+                case .browser where asset.isInstallerPackage:
+                    check("installs in place", false,
+                          "this build has no Developer ID team to check against — Download opens the release page")
+                case .browser:
                     check("installs in place", false, "not a .pkg — Install falls back to opening a browser")
                 }
             } else {
                 check("has a downloadable build", false,
                       "no .pkg/.dmg/.zip attached — Download would open the release page instead")
             }
-            if let team = UpdateInstaller.runningTeamIdentifier {
+            if let team {
                 check("update will be pinned to team \(team)", true, "a package signed by anyone else is refused")
             } else {
                 check("team pinning unavailable", false,
-                      "this build is unsigned, so only Apple notarization is checked")
+                      "this build is not signed with a Developer ID, so it never installs an update itself")
             }
             check("release notes present", !release.notes.isEmpty,
                   release.notes.isEmpty ? "the alert will have no notes panel" : "\(release.notes.count) characters")

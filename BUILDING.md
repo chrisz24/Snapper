@@ -104,7 +104,10 @@ have.
 Xcode here. It generates the key locally — Apple only ever sees the signing request — prints the
 exact portal steps, and imports the issued certificate into its own keychain
 (`snapper-distribution.keychain`), kept separate from the self-signed one so `make cert-remove`
-cannot take the distribution key with it.
+cannot take the distribution key with it. Once imported, the key lives only in that keychain: the
+unencrypted key file is deleted, only Apple's signing tools may use the key without asking, and the
+keychain locks after an hour idle and on sleep (`make` unlocks it before signing). An existing
+keychain is never deleted and recreated without asking, since it may hold the other certificate.
 
 `make notary-setup` offers two ways to authenticate. An **App Store Connect API key** — a `.p8`
 file, a Key ID and an Issuer ID — involves no password at all, is revocable on its own, and is the
@@ -193,15 +196,24 @@ manual download, not the password prompt. A release with no `.pkg` attached fall
 the download in a browser.
 
 The part worth reviewing is `UpdateInstaller.verify`. A downloaded installer is arbitrary code that
-will run with administrator rights, so before anything is opened it must be signed with a Developer
-ID Installer certificate, signed by **the same team that signed the running copy** — read from our
-own signature via `SecCodeCopySigningInformation` rather than hard-coded, so a fork checks against
-its own team — and accepted by `spctl --assess --type install`, which is what proves Apple notarized
-it. Anything failing those is deleted rather than left somewhere it could still be opened by hand.
+will run with administrator rights, so before anything is opened `pkgutil` must report it signed by
+a Developer ID Installer certificate **issued by Apple** (a self-made certificate with the same name
+reads as "untrusted"), the leaf of that chain must belong to **the same team that signed the running
+copy** — read from our own signature via `SecCodeCopySigningInformation` rather than hard-coded, so a
+fork checks against its own team — and `spctl --assess --type install` must accept it as
+`Notarized Developer ID` for that same team. A bare `accepted` is not enough: with Gatekeeper
+switched off, spctl accepts everything. Anything failing those is deleted, folder and all, rather
+than left somewhere it could still be opened by hand.
+
+The package waits in a folder only this user can enter while the confirmation is up. Because anything
+running as the user could still replace it there, its SHA-256 is recorded at verification and every
+check runs again immediately before Installer is given it.
 
 Team pinning is the check that carries the weight. Accepting any Developer ID would accept a package
-signed by anyone with an Apple developer account. `--update-check` reports which team the running
-build pins to, and says so plainly when a build is unsigned and only notarization can be checked.
+signed by anyone with an Apple developer account. So a build with no team of its own — ad-hoc, or
+signed with the self-signed `make cert` identity — does not install updates in place at all: Install
+becomes Download and opens the release page. `--update-check` reports which team the running build
+pins to, or that it has none.
 
 The repository the updater queries is set by two constants in
 [`AppInfo.swift`](Sources/SnapperKit/App/AppInfo.swift) — a fork only has to change those.
@@ -226,6 +238,6 @@ build/test command with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Develope
 make test
 ```
 
-106 tests. Command Line Tools ship neither XCTest nor swift-testing, so the suite is an ordinary
+211 tests. Command Line Tools ship neither XCTest nor swift-testing, so the suite is an ordinary
 executable target with a small built-in harness in `Tests/SnapperTests/Harness.swift`. Everything
 under test is public API, so no `@testable` import is needed.

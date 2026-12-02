@@ -114,7 +114,10 @@ struct UninstallSheet: View {
             if report == nil {
                 Button("Cancel") { onCancel() }
                     .keyboardShortcut(.cancelAction)
+                // In the settings demo the sheet is for looking at, not for removing the user's
+                // real data.
                 Button("Remove Everything") { report = Uninstaller.removeEverything() }
+                    .disabled(SettingsDemo.opensUninstallSheet)
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
             } else {

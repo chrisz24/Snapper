@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Combine
 
 @MainActor
@@ -14,18 +15,26 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private lazy var settingsWindow = SettingsWindowController(
         settings: settings,
         bindings: bindings,
-        onHotkeysChanged: { [weak self] in self?.registerGlobalHotkeys() },
+        onHotkeysChanged: { [weak self] in
+            self?.registerGlobalHotkeys()
+            // The menu's badges name the shortcuts, so they have to follow a change too.
+            self?.rebuildStatusMenu()
+        },
         onRunSetup: { [weak self] in self?.setup.show() }
     )
     private let reviewPanel = OCRReviewPanel()
     private lazy var setup = SetupWindowController(settings: settings, bindings: bindings)
-    private let history = CaptureStore.shared
+    /// Lazy so the command-line modes, which never touch history, do not create the support folder
+    /// or rewrite the index just by starting up — `--uninstall-plan` always reported that folder as
+    /// present for that reason.
+    private lazy var history = CaptureStore.shared
     private lazy var markup = MarkupWindowController(settings: settings)
     private lazy var updates = UpdateChecker(settings: settings)
     private lazy var updateScheduler = AutomaticUpdateScheduler { [weak self] in
         guard let self, let outcome = await self.updates.checkIfDue(), !Task.isCancelled,
               case .updateAvailable(let release) = outcome else { return }
-        UpdatePresenter.presentAvailable(release, current: self.updates.currentVersion) { [weak self] in
+        UpdatePresenter.presentAvailable(release, current: self.updates.currentVersion,
+                                         trigger: .automatic) { [weak self] in
             self?.updates.skip(release)
         }
     }
@@ -35,12 +44,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     /// The most recent capture, so "copy text from last capture" has something to work on.
     private var lastCapture: CaptureResult?
     private var recentMenuItem: NSMenuItem?
+    /// Prunes scratch while the app runs. Launch alone was not enough for an app that starts at
+    /// login and then stays up for weeks.
+    private var scratchTimer: Timer?
+    private var wakeObserver: NSObjectProtocol?
+    private var uninstallObserver: NSObjectProtocol?
+    private var inputSourceObserver: NSObjectProtocol?
+    /// Set once the uninstaller has run, after which nothing may be written back.
+    private var hasBeenUninstalled = false
 
     public override init() { super.init() }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         if CommandLine.arguments.contains("--ocr-test") {
-            Task { exit(await OCRSelfTest.run()) }
+            runDiagnostic { await OCRSelfTest.run() }
             return
         }
         if CommandLine.arguments.contains("--menu-bar-status") {
@@ -62,15 +79,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             let seconds = CommandLine.arguments.count > i + 1 ? Double(CommandLine.arguments[i + 1]) ?? 6 : 6
             let blocked = CommandLine.arguments.contains("--blocked")
             let guide = CommandLine.arguments.contains("--guide")
-            Task { exit(await SetupDemo.run(settings: settings, bindings: bindings, seconds: seconds,
-                                            forceBlocked: blocked, openGuide: guide)) }
+            runDiagnostic { [settings, bindings] in
+                await SetupDemo.run(settings: settings, bindings: bindings, seconds: seconds,
+                                    forceBlocked: blocked, openGuide: guide)
+            }
             return
         }
         if let i = CommandLine.arguments.firstIndex(of: "--settings-demo") {
             let name = CommandLine.arguments.count > i + 1 ? CommandLine.arguments[i + 1] : "general"
             let seconds = CommandLine.arguments.count > i + 2 ? Double(CommandLine.arguments[i + 2]) ?? 6 : 6
             let tab = SettingsTab(rawValue: name) ?? .general
-            Task { exit(await SettingsDemo.run(settings: settings, bindings: bindings, tab: tab, seconds: seconds)) }
+            runDiagnostic { [settings, bindings] in
+                await SettingsDemo.run(settings: settings, bindings: bindings, tab: tab, seconds: seconds)
+            }
             return
         }
         if let i = CommandLine.arguments.firstIndex(of: "--markup-demo") {
@@ -79,27 +100,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             let tool = CommandLine.arguments.firstIndex(of: "--tool")
                 .flatMap { CommandLine.arguments.count > $0 + 1 ? CommandLine.arguments[$0 + 1] : nil }
                 .flatMap { MarkupTool(rawValue: $0) } ?? .arrow
-            Task { exit(await MarkupDemo.run(seconds: seconds, tool: tool)) }
+            runDiagnostic { await MarkupDemo.run(seconds: seconds, tool: tool) }
             return
         }
         if let i = CommandLine.arguments.firstIndex(of: "--preview-demo") {
             let seconds = CommandLine.arguments.count > i + 1
                 ? Double(CommandLine.arguments[i + 1]) ?? 6 : 6
             let portrait = CommandLine.arguments.contains("--portrait")
-            Task { exit(await PreviewDemo.run(settings: settings, seconds: seconds,
-                                              portrait: portrait)) }
+            runDiagnostic { [settings] in
+                await PreviewDemo.run(settings: settings, seconds: seconds, portrait: portrait)
+            }
             return
         }
         if CommandLine.arguments.contains("--settings-test") {
-            Task { exit(await SettingsSelfTest.run(settings: settings, bindings: bindings)) }
+            runDiagnostic { [settings, bindings] in
+                await SettingsSelfTest.run(settings: settings, bindings: bindings)
+            }
             return
         }
         if CommandLine.arguments.contains("--preview-test") {
-            Task { exit(await PreviewSelfTest.run(settings: settings)) }
+            runDiagnostic { [settings] in await PreviewSelfTest.run(settings: settings) }
             return
         }
         if CommandLine.arguments.contains("--self-test") {
-            Task { exit(await SelfTest.run(settings: settings)) }
+            runDiagnostic { [settings] in await SelfTest.run(settings: settings) }
             return
         }
         if CommandLine.arguments.contains("--install-update") {
@@ -110,7 +134,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             return
         }
         if CommandLine.arguments.contains("--update-check") {
-            Task { exit(await UpdateSelfTest.run(settings: settings)) }
+            runDiagnostic { [settings] in await UpdateSelfTest.run(settings: settings) }
             return
         }
 
@@ -120,7 +144,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
         // Unsaved captures live in scratch indefinitely otherwise, and with automatic saving off
         // by default that is now the ordinary path rather than a corner case.
-        ScratchCleaner.prune()
+        scheduleScratchCleaning()
+        observeUninstall()
+        observeKeyboardLayout()
 
         // Re-register once setup closes: the user may have freed up a system shortcut, or taken
         // the offer to move Snapper onto ⌥⌘ combinations instead.
@@ -145,23 +171,114 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     public func applicationWillTerminate(_ notification: Notification) {
         updateScheduler.stop()
+        scratchTimer?.invalidate()
+        // Quitting with the editor open — from the menu, or a relaunch after setup or an update —
+        // must keep what was drawn, as closing the window would. Terminating closes no windows.
+        if !hasBeenUninstalled {
+            markup.finishForTermination()
+        }
     }
 
     /// The menu item. Unlike the automatic check this always reports back, including failures —
     /// someone who asked is waiting for an answer.
     @objc private func checkForUpdates() {
-        guard !updates.isChecking else { return }
         Task { [weak self] in
             guard let self else { return }
+            // An automatic check already in flight used to make this click do nothing at all.
+            // Waiting for it costs a moment; the user's own check then answers as usual.
+            if self.updates.isChecking {
+                HUD.shared.show("Checking for updates…", style: .info)
+                while self.updates.isChecking {
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+            }
+            // The automatic check found one and its alert is up — that is the answer already.
+            guard !UpdatePresenter.isOfferingUpdate else { return }
             switch await self.updates.check() {
             case .updateAvailable(let release):
-                UpdatePresenter.presentAvailable(release, current: self.updates.currentVersion) { [weak self] in
+                UpdatePresenter.presentAvailable(release, current: self.updates.currentVersion,
+                                                 trigger: .userRequested) { [weak self] in
                     self?.updates.skip(release)
                 }
             case .upToDate:
                 UpdatePresenter.presentUpToDate(current: self.updates.currentVersion)
             case .failed(let error):
                 UpdatePresenter.presentFailure(error)
+            }
+        }
+    }
+
+    // MARK: - Diagnostics
+
+    /// Runs a command-line mode that drives the real settings, then puts back everything it
+    /// touched — the stored preferences, shortcuts included, and the clipboard — before exiting.
+    ///
+    /// Without this, `--preview-test` left previews set to stay until dismissed with every quick
+    /// action grabbed globally, and `--settings-test` reset a shortcut the user had chosen.
+    private func runDiagnostic(_ body: @escaping @MainActor () async -> Int32) {
+        let snapshot = DiagnosticSnapshot.take()
+        Task { @MainActor in
+            let status = await body()
+            snapshot.restore()
+            exit(status)
+        }
+    }
+
+    // MARK: - Scratch
+
+    private func scheduleScratchCleaning() {
+        cleanScratch()
+        let timer = Timer(timeInterval: 6 * 60 * 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cleanScratch() }
+        }
+        timer.tolerance = 15 * 60
+        RunLoop.main.add(timer, forMode: .common)
+        scratchTimer = timer
+
+        // A laptop that sleeps through the timer catches up on waking.
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cleanScratch() }
+        }
+    }
+
+    private func cleanScratch() {
+        guard !hasBeenUninstalled else { return }
+        ScratchCleaner.prune()
+        // Update downloads abandoned by a crash or a quit mid-install, not only the next download.
+        UpdateInstaller.sweepStaleDownloads()
+        // History was loaded before this ran, so entries for what was just pruned are dropped
+        // here rather than lingering as dead menu items for the rest of the session.
+        history.dropMissing()
+    }
+
+    /// Default shortcuts are letters, resolved through the keyboard layout. Switching layout moves
+    /// them to other keys, so the global registrations — and the menu's badges — follow.
+    private func observeKeyboardLayout() {
+        inputSourceObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.hasBeenUninstalled else { return }
+                self.registerGlobalHotkeys()
+                self.rebuildStatusMenu()
+            }
+        }
+    }
+
+    private func observeUninstall() {
+        uninstallObserver = NotificationCenter.default.addObserver(
+            forName: Uninstaller.didRemoveEverything, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // Between Remove Everything and Quit, nothing may recreate what was just removed.
+                self.hasBeenUninstalled = true
+                self.updateScheduler.stop()
+                self.scratchTimer?.invalidate()
+                self.preview.dismiss(animated: false)
             }
         }
     }
@@ -190,9 +307,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         coordinator.onCaptured = { [weak self] result in
             guard let self else { return }
             self.lastCapture = result
-            if self.settings.historyEnabled {
-                self.history.record(result, limit: self.settings.historyLimit)
-            }
+            self.recordInHistory(result)
             self.preview.show(result)
         }
 
@@ -232,22 +347,35 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         // markup, which is the one thing this app exists to replace. Open in Preview (⌘↩) is still in
         // the right-click menu for anyone who wants it.
         preview.onOpen = { [weak self] result in
-            self?.runner.run(.markup, on: result)
+            guard let self else { return }
+            switch self.settings.previewClickAction {
+            case .markup: self.runner.run(.markup, on: result)
+            case .openInPreview: self.runner.run(.openInPreview, on: result)
+            }
         }
 
-        runner.onRequestDismiss = { [weak self] in
-            self?.preview.dismiss()
+        runner.onRequestDismiss = { [weak self] result in
+            self?.preview.dismiss(ifShowing: result.fileURL)
         }
-        runner.onResultUpdated = { [weak self] result in
+        runner.onResultUpdated = { [weak self] result, previous in
             guard let self else { return }
             self.lastCapture = result
-            self.preview.update(with: result)
-            if self.settings.historyEnabled {
-                self.history.record(result, limit: self.settings.historyLimit)
+            self.preview.update(with: result, replacing: previous.fileURL)
+            // Replacing the entry the capture had before it moved, rather than adding a second one
+            // that points at a scratch file which no longer exists.
+            self.recordInHistory(result, replacing: previous.fileURL)
+        }
+        runner.onDiscarded = { [weak self] result in
+            guard let self else { return }
+            // A discarded capture must stop being offered: not in Recent Captures, with a
+            // thumbnail of what the user just threw away, and not to "Copy Text from Last Capture".
+            self.history.remove(fileURL: result.fileURL)
+            if self.lastCapture?.fileURL == result.fileURL {
+                self.lastCapture = nil
             }
         }
         runner.onRequestOCR = { [weak self] result in
-            self?.preview.dismiss()
+            self?.preview.dismiss(ifShowing: result.fileURL)
             self?.ocr.recognize(result, keepImage: false)
         }
         runner.onRequestMarkup = { [weak self] result in
@@ -263,23 +391,31 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         markup.onEdited = { [weak self] edited in
             guard let self else { return }
             self.lastCapture = edited
-            if self.settings.historyEnabled {
-                self.history.record(edited, limit: self.settings.historyLimit)
-            }
+            self.recordInHistory(edited)
             // Back to where they were before markup was invoked, with the edits in place.
             self.preview.show(edited)
         }
 
-        markup.onSaved = { [weak self] url in
-            guard let self, self.settings.historyEnabled,
-                  let (image, scale) = try? ScreencaptureCLIEngine.loadImage(at: url) else { return }
-            let saved = CaptureResult(fileURL: url, image: image, scale: scale, mode: .region, isTemporary: false)
-            self.history.record(saved, limit: self.settings.historyLimit)
+        // A session closed because another capture was opened in the editor. Its edits are kept
+        // and recorded, but its preview is not brought back: it would grab ⌘C and ⌘⌫ underneath
+        // the editor that now has focus, so ⌘C copied the wrong image and ⌘⌫ deleted it.
+        markup.onSuperseded = { [weak self] edited in
+            self?.recordInHistory(edited)
         }
 
-        // An OCR grab still shows a preview, so its quick actions work on the image too.
+        markup.onSaved = { [weak self] url in
+            guard let self,
+                  let (image, scale) = try? ScreencaptureCLIEngine.loadImage(at: url) else { return }
+            let saved = CaptureResult(fileURL: url, image: image, scale: scale, mode: .region, isTemporary: false)
+            self.recordInHistory(saved)
+        }
+
+        // An OCR grab still shows a preview, so its quick actions work on the image too — except
+        // under the text review panel, which has the keyboard: there a grabbed ⌘C copied the
+        // image instead of the selected text, and ⌘⌫ discarded the capture.
         ocr.onKeepImage = { [weak self] result in
-            self?.preview.show(result)
+            guard let self else { return }
+            self.preview.show(result, grabsKeys: !self.settings.showOCRReview)
         }
 
         ocr.onReview = { [weak self] outcome, _ in
@@ -291,6 +427,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 HUD.shared.show("Copied \(edited.count) characters")
             }
         }
+    }
+
+    private func recordInHistory(_ result: CaptureResult, replacing previous: URL? = nil) {
+        guard settings.historyEnabled, !hasBeenUninstalled else { return }
+        history.record(result, limit: settings.historyLimit, replacing: previous)
     }
 
     // MARK: - Hotkeys
@@ -317,6 +458,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     private func perform(_ action: GlobalAction) {
+        // The menu's capture items still work after the uninstaller has run, and a capture would
+        // re-create the support and scratch folders it has just removed.
+        guard !hasBeenUninstalled else { return }
         switch action {
         case .captureRegion:
             coordinator.capture(mode: .region)

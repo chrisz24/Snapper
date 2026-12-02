@@ -68,10 +68,24 @@ ok "$DEVELOPER_ID"
 
 # The package needs its own certificate. Checked here rather than after the tests and two
 # notarization round trips have already run.
-INSTALLER_ID="$(security find-identity -v -p basic 2>/dev/null \
-  | sed -n 's/.*"\(Developer ID Installer: [^"]*\)".*/\1/p' | head -1)"
-[ -n "$INSTALLER_ID" ] \
+#
+# It has to belong to the same team as the app's. The in-app updater refuses any package whose
+# signing team differs from the running copy's, so a release whose installer is signed by another
+# team would publish fine and then be rejected by every copy that tried to install it. With
+# certificates from more than one team on this machine, the first one listed is not good enough.
+APP_TEAM="$(printf '%s\n' "$DEVELOPER_ID" | sed -n 's/.*(\([A-Z0-9]*\))$/\1/p')"
+[ -n "$APP_TEAM" ] || die "Could not read a team ID from '$DEVELOPER_ID'."
+INSTALLER_IDS="$(security find-identity -v -p basic 2>/dev/null \
+  | sed -n 's/.*"\(Developer ID Installer: [^"]*\)".*/\1/p')"
+[ -n "$INSTALLER_IDS" ] \
   || die "No Developer ID Installer certificate — an unsigned package cannot be notarized. Run: make installer-id"
+INSTALLER_ID="$(printf '%s\n' "$INSTALLER_IDS" \
+  | awk -v suffix="($APP_TEAM)" 'substr($0, length($0) - length(suffix) + 1) == suffix { print; exit }')"
+if [ -z "$INSTALLER_ID" ]; then
+  bad "no Developer ID Installer certificate for team $APP_TEAM, which signs the app"
+  printf '%s\n' "$INSTALLER_IDS" | sed 's/^/    found: /'
+  die "The updater only installs packages signed by the app's own team. Run 'make installer-id' with the Apple account for team $APP_TEAM."
+fi
 ok "$INSTALLER_ID"
 
 xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1 \
@@ -112,13 +126,26 @@ sed 's/^/  /' "$SUMS"
 NOTES_FILE="$(mktemp)"
 trap 'rm -f "$NOTES_FILE"' EXIT
 
-if [ -f CHANGELOG.md ] && grep -q "^## \[\?$VERSION\]\?" CHANGELOG.md; then
-  # Everything between this version's heading and the next one.
-  awk -v v="$VERSION" '
-    $0 ~ "^## \\[?" v "\\]?" { found = 1; next }
-    found && /^## / { exit }
+# Everything between this version's heading and the next one. The heading has to name exactly this
+# version — `## 0.2.0` or `## [0.2.0]`, optionally followed by a date — compared as a string, not as
+# a pattern: a prefix match would take 0.2.0's notes from `## 0.2.0-beta.1`, and the dots in a
+# version are regex wildcards. Exits non-zero when there is no such heading.
+changelog_section() {
+  awk -v v="$1" '
+    /^## / {
+      if (found) exit
+      heading = substr($0, 4)
+      sub(/[[:space:]].*$/, "", heading)
+      gsub(/^\[|\]$/, "", heading)
+      if (heading == v) found = 1
+      next
+    }
     found { print }
-  ' CHANGELOG.md > "$NOTES_FILE"
+    END { if (!found) exit 1 }
+  ' CHANGELOG.md
+}
+
+if [ -f CHANGELOG.md ] && changelog_section "$VERSION" > "$NOTES_FILE"; then
   ok "notes taken from CHANGELOG.md"
 else
   # Built from the commit log rather than with gh's --generate-notes: that flag cannot be combined

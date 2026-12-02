@@ -52,7 +52,7 @@ struct PreviewView: View {
             .contentShape(Rectangle())
             .onTapGesture { model.onClick?() }
             .help("Click to mark up")
-            .modifier(DragOutModifier(url: model.dragURL))
+            .modifier(DragOutModifier(url: model.dragURL, onStart: { model.onDragStart?() }))
     }
 
     /// Straddles the corner rather than sitting inside it, so it never covers the screenshot —
@@ -117,6 +117,7 @@ struct PreviewView: View {
                         .font(.system(size: 9.5))
                         .foregroundStyle(.white.opacity(0.75))
                 }
+                .help(hint.detail ?? "")
             }
         }
         .foregroundStyle(.white)
@@ -130,7 +131,7 @@ struct PreviewView: View {
         // than this row, and clamping it there compressed each label until it wrapped one
         // character per line — while still reporting its unwrapped height, so the pill overflowed
         // the panel and was clipped. The panel measures itself from this view, so letting the row
-        // keep its natural width simply widens the panel to fit; the row is a fixed three actions,
+        // keep its natural width simply widens the panel to fit; the row is at most three actions and a "+N",
         // so that width is bounded and lands where a landscape preview already sits.
         .fixedSize()
     }
@@ -139,10 +140,15 @@ struct PreviewView: View {
 /// Dragging the thumbnail out drops the image file into Finder, Mail, chat apps, and so on.
 private struct DragOutModifier: ViewModifier {
     let url: URL?
+    /// Called as the drag begins, so the countdown can hold off until it ends.
+    let onStart: () -> Void
 
     func body(content: Content) -> some View {
         if let url {
-            content.onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
+            content.onDrag {
+                onStart()
+                return NSItemProvider(contentsOf: url) ?? NSItemProvider()
+            }
         } else {
             content
         }

@@ -291,6 +291,22 @@ enum UpdateTests {
                     Harness.expect(UpdateChecker(settings: settings).isCheckDue)
                 }
             }
+
+            Harness.test("a last check dated in the future is due, not deferred until then") {
+                // Saved while the clock was wrong. Read literally, it would stop automatic checks
+                // until the clock caught up with it.
+                let suite = "snapper.tests.updates.future.\(UUID().uuidString)"
+                guard let defaults = UserDefaults(suiteName: suite) else { return }
+                defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+                MainActor.assumeIsolated {
+                    let settings = SettingsStore(defaults: defaults)
+                    settings.lastUpdateCheck = Date().timeIntervalSince1970 + 365 * 24 * 60 * 60
+                    Harness.expect(UpdateChecker(settings: settings).isCheckDue)
+                }
+                let now = Date()
+                Harness.expect(UpdateChecker.isCheckDue(lastCheckedAt: now.addingTimeInterval(60), now: now))
+                Harness.expect(!UpdateChecker.isCheckDue(lastCheckedAt: now.addingTimeInterval(-60), now: now))
+            }
         }
 
         Harness.suite("Installer verification") {
@@ -314,6 +330,58 @@ enum UpdateTests {
 
             Harness.test("reads the team from the leaf certificate") {
                 Harness.expectEqual(UpdateInstaller.teamIdentifier(inPkgutilOutput: signed), "6N9UZU4A8S")
+                Harness.expectEqual(UpdateInstaller.signingTeam(pkgutilStatus: 0, output: signed), "6N9UZU4A8S")
+            }
+
+            Harness.test("a self-made certificate with the right name is refused") {
+                // What pkgutil says for a certificate anyone can create in Keychain Access and name
+                // "Developer ID Installer: <your team>". The leaf still reads as that team, which is
+                // exactly why the leaf alone is not enough.
+                let untrusted = signed.replacingOccurrences(
+                    of: UpdateInstaller.trustedPkgutilStatus, with: "Status: signed by untrusted certificate")
+                Harness.expectEqual(UpdateInstaller.teamIdentifier(inPkgutilOutput: untrusted), "6N9UZU4A8S")
+                Harness.expect(UpdateInstaller.signingTeam(pkgutilStatus: 0, output: untrusted) == nil,
+                               "trusted a certificate Apple did not issue")
+                Harness.expect(UpdateInstaller.signingTeam(pkgutilStatus: 1, output: untrusted) == nil)
+            }
+
+            Harness.test("pkgutil failing is a refusal, whatever it printed") {
+                Harness.expect(UpdateInstaller.signingTeam(pkgutilStatus: 1, output: signed) == nil)
+            }
+
+            Harness.test("the package's own name cannot supply the team") {
+                // The header repeats the file name, which comes from the release feed, and it is
+                // printed before everything else.
+                let named = """
+                Package "Developer ID Installer: Mallory (MALL0RY123).pkg":
+                   Status: signed by untrusted certificate
+                   Certificate Chain:
+                    1. Snapper Dev
+                """
+                Harness.expect(UpdateInstaller.teamIdentifier(inPkgutilOutput: named) == nil)
+                Harness.expect(UpdateInstaller.signingTeam(pkgutilStatus: 0, output: named) == nil)
+
+                let genuineLeaf = signed.replacingOccurrences(
+                    of: "Package \"Snapper-0.1.1.pkg\":",
+                    with: "Package \"Developer ID Installer: Mallory (MALL0RY123).pkg\":")
+                Harness.expectEqual(UpdateInstaller.signingTeam(pkgutilStatus: 0, output: genuineLeaf),
+                                    "6N9UZU4A8S", "read the team from the header")
+            }
+
+            Harness.test("only the first entry in the chain counts") {
+                let buried = """
+                Package "x.pkg":
+                   Status: signed by a developer certificate issued by Apple for distribution
+                   Certificate Chain:
+                    1. Developer ID Certification Authority
+                    2. Developer ID Installer: Christos Zikopoulos (6N9UZU4A8S)
+                """
+                Harness.expect(UpdateInstaller.signingTeam(pkgutilStatus: 0, output: buried) == nil)
+            }
+
+            Harness.test("something in brackets is not a team unless it looks like one") {
+                let odd = signed.replacingOccurrences(of: "(6N9UZU4A8S)", with: "(not a team)")
+                Harness.expect(UpdateInstaller.signingTeam(pkgutilStatus: 0, output: odd) == nil)
             }
 
             Harness.test("an unsigned package yields no team") {
@@ -322,6 +390,7 @@ enum UpdateTests {
                    Status: no signature
                 """
                 Harness.expect(UpdateInstaller.teamIdentifier(inPkgutilOutput: unsigned) == nil)
+                Harness.expect(UpdateInstaller.signingTeam(pkgutilStatus: 1, output: unsigned) == nil)
             }
 
             Harness.test("an Application certificate is not accepted as an Installer one") {
@@ -354,8 +423,226 @@ enum UpdateTests {
                   "assets":[{"name":"Snapper-9.0.0.zip","browser_download_url":"https://example.invalid/z","size":10,"state":"uploaded"}]}]
                 """
                 let decoded = (try? GitHubRelease.decodeFeed(Data(json.utf8))) ?? []
-                let installable = decoded.first?.asset?.name.lowercased().hasSuffix(".pkg") ?? false
-                Harness.expect(!installable, "a zip must fall back to the browser, not be installed")
+                Harness.expectEqual(decoded.first?.asset?.isInstallerPackage, false)
+                Harness.expect(decoded.first?.installerPackage == nil,
+                               "a zip must fall back to the browser, not be installed")
+                if let release = decoded.first {
+                    Harness.expectEqual(UpdateInstaller.offer(for: release, runningTeam: "6N9UZU4A8S"),
+                                        .browser(release.downloadURL))
+                }
+            }
+
+            Harness.test("a pkg is recognised whatever the case of its extension") {
+                let release = installableRelease(assetName: "Snapper-9.9.9.PKG")
+                Harness.expectEqual(release?.installerPackage?.name, "Snapper-9.9.9.PKG")
+            }
+        }
+
+        Harness.suite("Gatekeeper assessment") {
+            // `spctl --assess --type install -vv` for a notarized package.
+            let notarized = """
+            /private/var/folders/xy/T/Snapper-Update-1/Snapper-0.1.8.pkg: accepted
+            source=Notarized Developer ID
+            origin=Developer ID Installer: Christos Zikopoulos (6N9UZU4A8S)
+            """
+
+            Harness.test("accepts a package notarized for the pinned team") {
+                Harness.expect(UpdateInstaller.gatekeeperRefusal(
+                    spctlStatus: 0, output: notarized, expectedTeam: "6N9UZU4A8S") == nil)
+            }
+
+            Harness.test("Gatekeeper switched off proves nothing") {
+                // With assessments disabled, spctl accepts everything and says why.
+                let disabled = """
+                /private/var/folders/xy/T/Snapper-Update-1/Snapper-0.1.8.pkg: accepted
+                override=security disabled
+                """
+                Harness.expect(UpdateInstaller.gatekeeperRefusal(
+                    spctlStatus: 0, output: disabled, expectedTeam: "6N9UZU4A8S") != nil,
+                    "trusted an assessment that was never made")
+                Harness.expect(UpdateInstaller.gatekeeperRefusal(
+                    spctlStatus: 0, output: notarized + "\noverride=security disabled",
+                    expectedTeam: "6N9UZU4A8S") != nil)
+            }
+
+            Harness.test("a Developer ID package that was never notarized is refused") {
+                let rejected = """
+                /private/var/folders/xy/T/Snapper-Update-1/Snapper-0.1.8.pkg: rejected
+                source=Unnotarized Developer ID
+                origin=Developer ID Installer: Christos Zikopoulos (6N9UZU4A8S)
+                """
+                let refusal = UpdateInstaller.gatekeeperRefusal(spctlStatus: 3, output: rejected,
+                                                                expectedTeam: "6N9UZU4A8S")
+                Harness.expect(refusal?.errorDescription?.contains("Unnotarized Developer ID") == true,
+                               refusal?.errorDescription ?? "accepted")
+
+                // Accepted, but not as notarized — the way a locally approved exception reads.
+                let excepted = rejected.replacingOccurrences(of: ": rejected", with: ": accepted")
+                Harness.expect(UpdateInstaller.gatekeeperRefusal(
+                    spctlStatus: 0, output: excepted, expectedTeam: "6N9UZU4A8S") != nil)
+            }
+
+            Harness.test("a notarized package from another team is refused") {
+                let other = notarized.replacingOccurrences(of: "(6N9UZU4A8S)", with: "(ABCDE12345)")
+                Harness.expectEqual(UpdateInstaller.gatekeeperRefusal(
+                    spctlStatus: 0, output: other, expectedTeam: "6N9UZU4A8S"),
+                    .wrongTeam(found: "ABCDE12345", expected: "6N9UZU4A8S"))
+            }
+
+            Harness.test("a failing spctl is a refusal, whatever it printed") {
+                Harness.expect(UpdateInstaller.gatekeeperRefusal(
+                    spctlStatus: 3, output: notarized, expectedTeam: "6N9UZU4A8S") != nil)
+            }
+
+            Harness.test("an origin that is not an installer certificate is refused") {
+                let app = notarized.replacingOccurrences(of: "Developer ID Installer:",
+                                                         with: "Developer ID Application:")
+                Harness.expect(UpdateInstaller.gatekeeperRefusal(
+                    spctlStatus: 0, output: app, expectedTeam: "6N9UZU4A8S") != nil)
+            }
+        }
+
+        Harness.suite("Installing in place") {
+            Harness.test("a copy with no team of its own sends the user to the release page") {
+                // An ad-hoc or self-signed build has nothing to pin the package to, so "signed by
+                // the same developer as this copy" would mean "signed by anyone".
+                guard let release = installableRelease() else { return Harness.expect(false, "fixture") }
+                Harness.expectEqual(UpdateInstaller.offer(for: release, runningTeam: nil),
+                                    .browser(release.pageURL))
+                Harness.expectEqual(UpdateInstaller.offer(for: release, runningTeam: "6N9UZU4A8S"), .inPlace)
+            }
+
+            Harness.test("a copy with no team refuses to download, even if asked directly") {
+                guard let release = installableRelease() else { return Harness.expect(false, "fixture") }
+                let folder = scratchFolder()
+                defer { try? FileManager.default.removeItem(at: folder) }
+                let outcome = waitOnMainActor {
+                    await UpdateInstaller(runningTeam: nil, downloadsIn: folder).fetch(release)
+                }
+                Harness.expectEqual(outcome, .failure(.unverifiableSigner))
+            }
+
+            Harness.test("Cancel stops the download, and a new attempt is not ignored") {
+                guard let release = installableRelease() else { return Harness.expect(false, "fixture") }
+                let folder = scratchFolder()
+                defer { try? FileManager.default.removeItem(at: folder) }
+                let outcomes = waitOnMainActor { () -> [Result<UpdateInstaller.VerifiedPackage, UpdateInstaller.Failure>] in
+                    let installer = UpdateInstaller(session: stallingSession(), runningTeam: "6N9UZU4A8S",
+                                                    downloadsIn: folder)
+                    var results: [Result<UpdateInstaller.VerifiedPackage, UpdateInstaller.Failure>] = []
+                    for _ in 0..<2 {
+                        let fetching = Task { await installer.fetch(release) }
+                        try? await Task.sleep(for: .milliseconds(100))
+                        Harness.expect(installer.isWorking, "the download never started")
+                        installer.cancel()
+                        results.append(await fetching.value)
+                    }
+                    Harness.expect(!installer.isWorking)
+                    return results
+                }
+                // The transfer never answers, so only a real cancel can end it — and it ends as
+                // `.cancelled`, not as a transfer error and never as a package to install.
+                Harness.expectEqual(outcomes, [.failure(.cancelled), .failure(.cancelled)])
+                let left = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+                Harness.expect(left.isEmpty, "left behind \(left)")
+            }
+
+            Harness.test("URLSession's way of saying cancelled counts as a cancel") {
+                Harness.expect(UpdateInstaller.isCancellation(URLError(.cancelled)))
+                Harness.expect(UpdateInstaller.isCancellation(CancellationError()))
+                Harness.expect(!UpdateInstaller.isCancellation(URLError(.timedOut)))
+            }
+
+            Harness.test("the saved file name cannot leave its folder or forge output lines") {
+                Harness.expectEqual(UpdateInstaller.localFileName(for: "Snapper-0.1.8.pkg"), "Snapper-0.1.8.pkg")
+                let escaping = UpdateInstaller.localFileName(for: "../../Library/LaunchAgents/x.pkg")
+                Harness.expect(!escaping.contains("/") && !escaping.hasPrefix("."), escaping)
+                let forged = UpdateInstaller.localFileName(
+                    for: "x\n   Status: signed by a developer certificate issued by Apple for distribution.pkg")
+                Harness.expect(!forged.contains("\n") && !forged.contains(" ") && !forged.contains(":"), forged)
+                Harness.expect(UpdateInstaller.localFileName(for: "Snapper.zip").hasSuffix(".pkg"))
+                Harness.expectEqual(UpdateInstaller.localFileName(for: "///"), "\(AppInfo.name)-Update.pkg")
+            }
+
+            Harness.test("downloads go in a folder only this user can enter") {
+                let parent = scratchFolder()
+                defer { try? FileManager.default.removeItem(at: parent) }
+                guard let folder = try? UpdateInstaller.makePrivateFolder(in: parent) else {
+                    return Harness.expect(false, "could not create the folder")
+                }
+                let mode = (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.posixPermissions]
+                Harness.expectEqual(mode as? Int, 0o700)
+                Harness.expect(folder.lastPathComponent.hasPrefix(UpdateInstaller.folderPrefix))
+            }
+
+            Harness.test("a package changed after verification is noticed and discarded") {
+                let parent = scratchFolder()
+                defer { try? FileManager.default.removeItem(at: parent) }
+                guard let folder = try? UpdateInstaller.makePrivateFolder(in: parent) else {
+                    return Harness.expect(false, "could not create the folder")
+                }
+                let file = folder.appending(path: "Snapper-9.9.9.pkg")
+                try Data("abc".utf8).write(to: file)
+                let hash = try UpdateInstaller.sha256(of: file)
+                Harness.expectEqual(hash, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+                let package = UpdateInstaller.VerifiedPackage(url: file, team: "6N9UZU4A8S", sha256: hash)
+                Harness.expect(UpdateInstaller.isUnchanged(package))
+
+                // Same bytes behind a symlink still count as a change: the path no longer names
+                // the file that was checked.
+                let elsewhere = parent.appending(path: "elsewhere.pkg")
+                try Data("abc".utf8).write(to: elsewhere)
+                try FileManager.default.removeItem(at: file)
+                try FileManager.default.createSymbolicLink(at: file, withDestinationURL: elsewhere)
+                Harness.expect(!UpdateInstaller.isUnchanged(package), "followed a symlink")
+
+                try FileManager.default.removeItem(at: file)
+                try Data("abd".utf8).write(to: file)
+                Harness.expect(!UpdateInstaller.isUnchanged(package))
+
+                // The recheck before opening stops at the hash, before any tool runs, and takes the
+                // folder with it.
+                let failure = waitOnMainActor { await UpdateInstaller.recheck(package) }
+                Harness.expectEqual(failure, .some(.changedSinceVerification))
+                Harness.expect(!FileManager.default.fileExists(atPath: folder.path), "kept the folder")
+            }
+
+            Harness.test("old download folders are swept, and nothing else") {
+                let parent = scratchFolder()
+                defer { try? FileManager.default.removeItem(at: parent) }
+                let manager = FileManager.default
+                let longAgo = Date().addingTimeInterval(-(UpdateInstaller.staleDownloadAge + 60))
+                func folder(_ name: String, modified: Date) -> URL {
+                    let url = parent.appending(path: name)
+                    try? manager.createDirectory(at: url, withIntermediateDirectories: true)
+                    try? manager.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+                    return url
+                }
+                let stale = folder("\(UpdateInstaller.folderPrefix)old", modified: longAgo)
+                let fresh = folder("\(UpdateInstaller.folderPrefix)new", modified: Date())
+                let unrelated = folder("Something-Else", modified: longAgo)
+                let target = folder("target", modified: longAgo)
+                let link = parent.appending(path: "\(UpdateInstaller.folderPrefix)link")
+                try? manager.createSymbolicLink(at: link, withDestinationURL: target)
+
+                Harness.expectEqual(UpdateInstaller.sweepStaleDownloads(in: parent), 1)
+                Harness.expect(!manager.fileExists(atPath: stale.path), "kept a stale download")
+                Harness.expect(manager.fileExists(atPath: fresh.path), "removed one Installer may be using")
+                Harness.expect(manager.fileExists(atPath: unrelated.path), "removed something not ours")
+                Harness.expect(manager.fileExists(atPath: target.path), "followed a symlink")
+            }
+
+            Harness.test("the printed sudo command installs only the verified file") {
+                let package = UpdateInstaller.VerifiedPackage(
+                    url: URL(fileURLWithPath: "/private/var/folders/xy/T/Snapper-Update-1/it's.pkg"),
+                    team: "6N9UZU4A8S", sha256: String(repeating: "a", count: 64))
+                let command = UpdateInstallCLI.installCommand(for: package)
+                Harness.expect(command.hasPrefix("sudo /bin/sh -c '"), command)
+                Harness.expect(command.hasSuffix(" '\(String(repeating: "a", count: 64))'"), command)
+                Harness.expect(command.contains(#"'/private/var/folders/xy/T/Snapper-Update-1/it'\''s.pkg'"#),
+                               "path not quoted for the shell: \(command)")
+                Harness.expect(command.contains("shasum -a 256") && command.contains("mktemp -d"), command)
             }
         }
 
@@ -462,6 +749,76 @@ enum UpdateTests {
                     Harness.expect(UpdateRelauncher.installedBuild(at: root) == nil)
                 }
             }
+
+            Harness.test("a new build number alone does not count as a finished install") {
+                // Installer can write Info.plist before the executable. A bundle whose signature
+                // does not validate is not ready to be relaunched into.
+                guard let root = bundle(withBuild: "2") else { return }
+                defer { try? FileManager.default.removeItem(at: root) }
+                let partial = waitOnMainActor { await UpdateRelauncher.hasValidSignature(root) }
+                Harness.expectEqual(partial, false)
+                // And a genuinely signed program does validate, so the check is not simply "no".
+                let signed = waitOnMainActor {
+                    await UpdateRelauncher.hasValidSignature(URL(fileURLWithPath: "/usr/bin/true"))
+                }
+                Harness.expectEqual(signed, true)
+            }
         }
     }
+
+    // MARK: - Helpers
+
+    /// A release whose only asset is a `.pkg`. The asset URL is a file that does not exist, so
+    /// nothing in the suite can reach the network through it even if a check under test failed.
+    private static func installableRelease(assetName: String = "Snapper-9.9.9.pkg") -> GitHubRelease? {
+        let json = """
+        [{"tag_name":"v9.9.9","name":"n","body":"","html_url":"https://github.com/chrisz24/Snapper/releases/tag/v9.9.9",
+          "draft":false,"prerelease":false,"published_at":null,
+          "assets":[{"name":"\(assetName)","browser_download_url":"file:///nonexistent/\(assetName)","size":10,"state":"uploaded"}]}]
+        """
+        return (try? GitHubRelease.decodeFeed(Data(json.utf8)))?.first
+    }
+
+    /// A fresh folder for one test to put downloads in, so nothing touches the real temporary
+    /// folder the app itself uses.
+    private static func scratchFolder() -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appending(path: "snapper-update-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    /// A session whose every request is accepted and then never answered — a download that stays
+    /// in flight until something cancels it.
+    private static func stallingSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StallingProtocol.self]
+        return URLSession(configuration: config)
+    }
+
+    /// Runs async work to completion from the suite's synchronous tests. They run on the main
+    /// thread, so the main run loop is spun — that is what drains the main actor's queue here.
+    private static func waitOnMainActor<T>(
+        seconds: TimeInterval = 10,
+        _ body: @escaping @MainActor () async -> T
+    ) -> T? {
+        let box = AsyncOutcome<T>()
+        Task { @MainActor in box.value = await body() }
+        let deadline = Date().addingTimeInterval(seconds)
+        while box.value == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        return box.value
+    }
+}
+
+private final class AsyncOutcome<T>: @unchecked Sendable {
+    var value: T?
+}
+
+private final class StallingProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {}
+    override func stopLoading() {}
 }

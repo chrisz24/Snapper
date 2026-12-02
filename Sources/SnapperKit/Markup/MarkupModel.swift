@@ -138,12 +138,18 @@ public final class MarkupModel: ObservableObject {
             // A half-placed shape belongs to the tool that started it.
             guard tool != oldValue else { return }
             cancelAnchor()
+            // Picking another tool is moving on from the text box as surely as clicking away is.
+            commitPendingText()
         }
     }
     @Published public var color: MarkupColor = .red
     @Published public var lineWidth: CGFloat = 4
     @Published public var inProgress: MarkupElement?
     @Published public var cropRect: CGRect?
+    /// A crop being dragged out, shown as the marquee until the drag ends. Kept apart from
+    /// `cropRect` so the whole drag lands as one undo step, and so a click that wobbles a pixel
+    /// or two cannot wipe out the crop already in place on its way to being discarded.
+    @Published public var pendingCrop: CGRect?
     /// The shape `.place` stands in for: whatever was last drawn with a real shape tool.
     @Published public var lastShape: MarkupTool = .arrow
     /// Where a click-placed shape starts, while it waits for the click that finishes it.
@@ -157,8 +163,15 @@ public final class MarkupModel: ObservableObject {
 
     private var pixelatedCache: CGImage?
     private var hasPixelated = false
-    private var undoStack: [[MarkupElement]] = []
-    private var redoStack: [[MarkupElement]] = []
+
+    /// Everything undo steps back through. The crop is part of it: with the shapes alone, ⌘Z
+    /// skipped straight past a crop, and undoing Clear brought the shapes back but not the crop.
+    private struct Snapshot {
+        var elements: [MarkupElement]
+        var cropRect: CGRect?
+    }
+    private var undoStack: [Snapshot] = []
+    private var redoStack: [Snapshot] = []
 
     public init(base: CGImage, scale: CGFloat) {
         self.base = base
@@ -179,8 +192,34 @@ public final class MarkupModel: ObservableObject {
         tool.placesLastShape ? lastShape : tool
     }
 
-    /// Anything worth carrying back to the capture.
-    public var hasEdits: Bool { !elements.isEmpty || cropRect != nil }
+    /// Anything worth carrying back to the capture. Text still in its box counts: it is on screen,
+    /// and leaving it out meant closing before pressing Return quietly dropped it.
+    public var hasEdits: Bool { !elements.isEmpty || cropRect != nil || pendingTextElement != nil }
+
+    /// What the text box holds, as the annotation it would become; nil while it holds nothing
+    /// that would show.
+    public var pendingTextElement: MarkupElement? {
+        guard let origin = pendingTextOrigin,
+              !pendingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return MarkupElement(tool: .text, points: [origin], color: color,
+                             lineWidth: lineWidth, text: pendingText)
+    }
+
+    /// Opens a text box at `point`. Whatever the last one held is kept rather than thrown away:
+    /// clicking somewhere else is how people finish typing as often as pressing Return is.
+    public func beginText(at point: CGPoint) {
+        commitPendingText()
+        pendingTextOrigin = point
+    }
+
+    /// Turns the text box's contents into an annotation, if there are any, and closes the box.
+    public func commitPendingText() {
+        if let element = pendingTextElement {
+            commit(element)
+        }
+        pendingTextOrigin = nil
+        pendingText = ""
+    }
 
     /// Click once to fix where the shape starts, move, then click again to finish it — for placing
     /// an arrow's tail exactly without holding the button down. Dragging still works as before.
@@ -230,10 +269,12 @@ public final class MarkupModel: ObservableObject {
         return pixelatedCache
     }
 
-    /// The image with every annotation drawn in and the crop applied.
+    /// The image with every annotation drawn in and the crop applied — text not yet confirmed with
+    /// Return included, so Copy, Save… and closing all keep what the user can see they typed.
     public func flattened() -> CGImage? {
-        MarkupRenderer.render(base: base, elements: elements, inProgress: nil,
-                              cropRect: cropRect, pixelated: pixelated)
+        let typed = pendingTextElement.map { [$0] } ?? []
+        return MarkupRenderer.render(base: base, elements: elements + typed, inProgress: nil,
+                                     cropRect: cropRect, pixelated: pixelated)
     }
 
     public func commit(_ element: MarkupElement) {
@@ -252,16 +293,36 @@ public final class MarkupModel: ObservableObject {
         cropRect = rect
     }
 
+    /// What the crop marquee shows: the crop being dragged out, or else the one in place.
+    public var displayedCrop: CGRect? { pendingCrop ?? cropRect }
+
+    /// Follows a crop drag. Nothing changes for real until `endCropDrag`.
+    public func dragCrop(from start: CGPoint, to end: CGPoint) {
+        pendingCrop = CGRect(
+            x: min(start.x, end.x), y: min(start.y, end.y),
+            width: abs(end.x - start.x), height: abs(end.y - start.y)
+        )
+    }
+
+    /// Applies the dragged-out crop as a single undoable step. One too thin to mean anything is a
+    /// slip of the pointer, so it is dropped and the crop already in place stays as it was.
+    public func endCropDrag() {
+        guard let rect = pendingCrop else { return }
+        pendingCrop = nil
+        guard rect.width > 4, rect.height > 4 else { return }
+        setCrop(rect)
+    }
+
     public func undo() {
         guard let previous = undoStack.popLast() else { return }
-        redoStack.append(elements)
-        elements = previous
+        redoStack.append(snapshot)
+        restore(previous)
     }
 
     public func redo() {
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(elements)
-        elements = next
+        undoStack.append(snapshot)
+        restore(next)
     }
 
     public func clearAll() {
@@ -270,8 +331,15 @@ public final class MarkupModel: ObservableObject {
         cropRect = nil
     }
 
+    private var snapshot: Snapshot { Snapshot(elements: elements, cropRect: cropRect) }
+
+    private func restore(_ snapshot: Snapshot) {
+        elements = snapshot.elements
+        cropRect = snapshot.cropRect
+    }
+
     private func pushUndo() {
-        undoStack.append(elements)
+        undoStack.append(snapshot)
         redoStack.removeAll()
         if undoStack.count > 100 { undoStack.removeFirst() }
     }

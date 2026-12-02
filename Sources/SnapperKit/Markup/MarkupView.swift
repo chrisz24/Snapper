@@ -9,6 +9,23 @@ struct MarkupView: View {
 
     @State private var rendered: CGImage?
 
+    /// Where the current press started, once it has travelled far enough to count as a drag.
+    /// Matched against each update's own start location, so a gesture the system cancels partway
+    /// (and so never ends) cannot make the next click look like the tail of a drag.
+    @State private var dragStart: CGPoint?
+
+    /// How far, in points, the pointer may wander between press and release and still count as a
+    /// click. A trackpad click seldom lands perfectly still, and with no allowance at all one
+    /// pixel of wobble on the click that should finish a placed shape made it a drag instead,
+    /// which cancelled the shape.
+    private static let clickTolerance: CGFloat = 4
+
+    /// While the text box is open, ⌘C, ⌘Z and ⇧⌘Z belong to it. As window-wide shortcuts they
+    /// are handled before the text field sees the key, so ⌘C on a selected word flattened the
+    /// image onto the clipboard and closed the editor instead. (Return needs no such care: a
+    /// focused field submits rather than pressing the default button.)
+    private var isTyping: Bool { model.pendingTextOrigin != nil }
+
     var body: some View {
         VStack(spacing: 0) {
             toolbar
@@ -71,10 +88,10 @@ struct MarkupView: View {
 
             Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .disabled(!model.canUndo)
-                .keyboardShortcut("z", modifiers: .command)
+                .keyboardShortcut(isTyping ? nil : KeyboardShortcut("z", modifiers: .command))
             Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }
                 .disabled(!model.canRedo)
-                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .keyboardShortcut(isTyping ? nil : KeyboardShortcut("z", modifiers: [.command, .shift]))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -96,21 +113,12 @@ struct MarkupView: View {
                         .offset(x: fitted.minX, y: fitted.minY)
                 }
 
-                if let cropRect = model.cropRect {
+                if let cropRect = model.displayedCrop {
                     cropOverlay(cropRect, fitted: fitted)
                 }
             }
             .contentShape(Rectangle())
-            .gesture(dragGesture(fitted: fitted))
-            .onTapGesture { location in
-                let point = imagePoint(from: location, fitted: fitted)
-                guard model.tool != .text else {
-                    model.pendingTextOrigin = point
-                    model.pendingText = ""
-                    return
-                }
-                model.handleClick(at: point)
-            }
+            .gesture(pointerGesture(fitted: fitted))
             // Between the two clicks the shape follows the pointer, so it is placed by eye rather
             // than by guessing where the second click will land.
             .onContinuousHover(coordinateSpace: .local) { phase in
@@ -156,71 +164,86 @@ struct MarkupView: View {
             .textFieldStyle(.roundedBorder)
             .frame(width: 180)
             .offset(x: view.x, y: view.y - 12)
-            .onSubmit {
-                if !model.pendingText.isEmpty {
-                    model.commit(MarkupElement(
-                        tool: .text,
-                        points: [origin],
-                        color: model.color,
-                        lineWidth: model.lineWidth,
-                        text: model.pendingText
-                    ))
+            .onSubmit { model.commitPendingText() }
+    }
+
+    /// Clicks and drags both come through this one gesture and are told apart by how far the
+    /// pointer travelled, so `clickTolerance` is the whole rule. With a tap gesture beside a drag
+    /// gesture, the line fell wherever the two happened to meet: at one pixel, the drag's minimum.
+    private func pointerGesture(fitted: CGRect) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                guard dragStart == value.startLocation || travel(value) >= Self.clickTolerance else { return }
+                dragStart = value.startLocation
+                drag(value, fitted: fitted)
+            }
+            .onEnded { value in
+                let wasDrag = dragStart == value.startLocation || travel(value) >= Self.clickTolerance
+                dragStart = nil
+                guard wasDrag else {
+                    click(at: value.startLocation, fitted: fitted)
+                    return
                 }
-                model.pendingTextOrigin = nil
-                model.pendingText = ""
+                // The release can land further on than the last update reported; finish there.
+                drag(value, fitted: fitted)
+                endDrag()
             }
     }
 
-    private func dragGesture(fitted: CGRect) -> some Gesture {
-        DragGesture(minimumDistance: 1)
-            .onChanged { value in
-                guard model.tool != .text else { return }
-                model.cancelAnchor()
-                // `.place` is a stand-in, so everything below works on the resolved shape.
-                let shape = model.effectiveTool
-                let start = imagePoint(from: value.startLocation, fitted: fitted)
-                let current = imagePoint(from: value.location, fitted: fitted)
+    private func travel(_ value: DragGesture.Value) -> CGFloat {
+        hypot(value.translation.width, value.translation.height)
+    }
 
-                if shape == .crop {
-                    model.cropRect = CGRect(
-                        x: min(start.x, current.x), y: min(start.y, current.y),
-                        width: abs(current.x - start.x), height: abs(current.y - start.y)
-                    )
-                    return
-                }
+    private func click(at location: CGPoint, fitted: CGRect) {
+        let point = imagePoint(from: location, fitted: fitted)
+        guard model.tool != .text else {
+            model.beginText(at: point)
+            return
+        }
+        model.handleClick(at: point)
+    }
 
-                if shape == .freehand {
-                    var points = model.inProgress?.points ?? [start]
-                    points.append(current)
-                    model.inProgress = MarkupElement(
-                        tool: .freehand, points: points,
-                        color: model.color, lineWidth: model.lineWidth
-                    )
-                } else {
-                    model.inProgress = MarkupElement(
-                        tool: shape, points: [start, current],
-                        color: model.color, lineWidth: model.lineWidth
-                    )
-                }
-            }
-            .onEnded { _ in
-                if model.effectiveTool == .crop {
-                    if let rect = model.cropRect, rect.width > 4, rect.height > 4 {
-                        model.setCrop(rect)
-                    } else {
-                        model.cropRect = nil
-                    }
-                    return
-                }
-                guard let element = model.inProgress else { return }
-                let isDegenerate = element.tool.isDragDefined
-                    && element.rect.width < 3 && element.rect.height < 3
-                if isDegenerate {
-                    model.inProgress = nil
-                } else {
-                    model.commit(element)
-                }
-            }
+    private func drag(_ value: DragGesture.Value, fitted: CGRect) {
+        guard model.tool != .text else { return }
+        model.cancelAnchor()
+        // `.place` is a stand-in, so everything below works on the resolved shape.
+        let shape = model.effectiveTool
+        let start = imagePoint(from: value.startLocation, fitted: fitted)
+        let current = imagePoint(from: value.location, fitted: fitted)
+
+        if shape == .crop {
+            model.dragCrop(from: start, to: current)
+            return
+        }
+
+        if shape == .freehand {
+            var points = model.inProgress?.points ?? [start]
+            points.append(current)
+            model.inProgress = MarkupElement(
+                tool: .freehand, points: points,
+                color: model.color, lineWidth: model.lineWidth
+            )
+        } else {
+            model.inProgress = MarkupElement(
+                tool: shape, points: [start, current],
+                color: model.color, lineWidth: model.lineWidth
+            )
+        }
+    }
+
+    private func endDrag() {
+        if model.effectiveTool == .crop {
+            model.endCropDrag()
+            return
+        }
+        guard let element = model.inProgress else { return }
+        let isDegenerate = element.tool.isDragDefined
+            && element.rect.width < 3 && element.rect.height < 3
+        if isDegenerate {
+            model.inProgress = nil
+        } else {
+            model.commit(element)
+        }
     }
 
     // MARK: - Footer
@@ -257,7 +280,7 @@ struct MarkupView: View {
             Button("Copy") {
                 if let image = flattened() { onCopy(image) }
             }
-            .keyboardShortcut("c", modifiers: .command)
+            .keyboardShortcut(isTyping ? nil : KeyboardShortcut("c", modifiers: .command))
             Button("Save…") {
                 if let image = flattened() { onSave(image) }
             }

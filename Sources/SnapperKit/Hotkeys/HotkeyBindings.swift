@@ -20,13 +20,21 @@ public enum GlobalAction: String, CaseIterable, Codable, Sendable {
     /// its own screenshots. That only works where the system's versions have been switched off in
     /// Keyboard Settings — where they are still active, macOS handles them first and Snapper never
     /// sees the keystroke. The Shortcuts pane checks the system's table and says so outright.
-    public var defaultHotkey: Hotkey {
+    public var defaultHotkey: Hotkey { defaultHotkey(followingLayout: true) }
+
+    /// `followingLayout: false` is the shipped definition on a US keyboard, which is what a stored
+    /// override is compared against to decide whether it is redundant. Comparing against the
+    /// layout-resolved default instead deleted real choices: ⇧⌘S for text recognition, recorded on
+    /// a US layout, matched "⇧⌘O" on Dvorak — where O sits on the S key — and was dropped.
+    public func defaultHotkey(followingLayout: Bool) -> Hotkey {
         switch self {
         case .captureRegion:     Hotkey(keyCode: UInt32(kVK_ANSI_4), modifiers: [.command, .shift])
         case .captureWindow:     Hotkey(keyCode: UInt32(kVK_ANSI_5), modifiers: [.command, .shift])
         case .captureFullScreen: Hotkey(keyCode: UInt32(kVK_ANSI_3), modifiers: [.command, .shift])
-        case .ocrRegion:         Hotkey(keyCode: UInt32(kVK_ANSI_O), modifiers: [.command, .shift])
-        case .ocrLastCapture:    Hotkey(keyCode: UInt32(kVK_ANSI_O), modifiers: [.command, .option])
+        case .ocrRegion:         Hotkey(character: "o", ansiKeyCode: kVK_ANSI_O, modifiers: [.command, .shift],
+                                        followingLayout: followingLayout)
+        case .ocrLastCapture:    Hotkey(character: "o", ansiKeyCode: kVK_ANSI_O, modifiers: [.command, .option],
+                                        followingLayout: followingLayout)
         }
     }
 }
@@ -49,22 +57,40 @@ public enum QuickAction: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    public var defaultHotkey: Hotkey {
-        switch self {
-        case .copyImage:     Hotkey(keyCode: UInt32(kVK_ANSI_C), modifiers: [.command])
-        case .saveAs:        Hotkey(keyCode: UInt32(kVK_ANSI_S), modifiers: [.command])
-        case .saveToDefault: Hotkey(keyCode: UInt32(kVK_ANSI_S), modifiers: [.command, .shift])
-        case .ocr:           Hotkey(keyCode: UInt32(kVK_ANSI_O), modifiers: [.command])
-        case .markup:        Hotkey(keyCode: UInt32(kVK_ANSI_E), modifiers: [.command])
-        case .revealInFinder: Hotkey(keyCode: UInt32(kVK_ANSI_R), modifiers: [.command])
+    public var defaultHotkey: Hotkey { defaultHotkey(followingLayout: true) }
+
+    /// See `GlobalAction.defaultHotkey(followingLayout:)`.
+    public func defaultHotkey(followingLayout: Bool) -> Hotkey {
+        let l = followingLayout
+        return switch self {
+        case .copyImage:     Hotkey(character: "c", ansiKeyCode: kVK_ANSI_C, modifiers: [.command], followingLayout: l)
+        case .saveAs:        Hotkey(character: "s", ansiKeyCode: kVK_ANSI_S, modifiers: [.command], followingLayout: l)
+        case .saveToDefault: Hotkey(character: "s", ansiKeyCode: kVK_ANSI_S, modifiers: [.command, .shift], followingLayout: l)
+        case .ocr:           Hotkey(character: "o", ansiKeyCode: kVK_ANSI_O, modifiers: [.command], followingLayout: l)
+        case .markup:        Hotkey(character: "e", ansiKeyCode: kVK_ANSI_E, modifiers: [.command], followingLayout: l)
+        case .revealInFinder: Hotkey(character: "r", ansiKeyCode: kVK_ANSI_R, modifiers: [.command], followingLayout: l)
         case .openInPreview: Hotkey(keyCode: UInt32(kVK_Return), modifiers: [.command])
         case .delete:        Hotkey(keyCode: UInt32(kVK_Delete), modifiers: [.command])
         case .dismiss:       Hotkey(keyCode: UInt32(kVK_Escape), modifiers: [.command])
         }
     }
 
-    /// The three shown on the preview itself. Advertising them is what keeps the global key grab
-    /// honest — you can see what has been taken over while it is taken over.
+    /// Whether the shortcut is taken over by default while a preview is up.
+    ///
+    /// Off for the three whose combinations other apps lean on hardest: ⌘↩ sends a message in Mail,
+    /// Messages and Slack, ⌘R reloads a browser, and ⌘⇧S is Save As or Duplicate almost everywhere.
+    /// Grabbing those for the few seconds after every capture swallowed real work. The actions
+    /// themselves stay in the preview's right-click menu either way; this only governs the key.
+    public var shortcutIsOnByDefault: Bool {
+        switch self {
+        case .openInPreview, .revealInFinder, .saveToDefault: false
+        default: true
+        }
+    }
+
+    /// The three named on the preview itself. Advertising them is what keeps the global key grab
+    /// honest — you can see what has been taken over while it is taken over. Anything else that is
+    /// grabbed is summarised beside them rather than left unmentioned.
     public static let advertised: [QuickAction] = [.copyImage, .saveAs, .delete]
 
     /// Actions that are pointless once the file is already in its final home.
@@ -82,16 +108,20 @@ public final class HotkeyBindings: ObservableObject {
     private static let globalKey = "hotkeys.global"
     private static let quickKey = "hotkeys.quick"
     private static let disabledQuickKey = "hotkeys.quick.disabled"
+    /// Shortcuts that are off by default and that the user has switched on.
+    private static let enabledQuickKey = "hotkeys.quick.enabled"
 
     @Published private var globalOverrides: [String: Hotkey] = [:]
     @Published private var quickOverrides: [String: Hotkey] = [:]
     @Published private var disabledQuickActions: Set<String> = []
+    @Published private var enabledQuickActions: Set<String> = []
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         globalOverrides = Self.load(Self.globalKey, from: defaults)
         quickOverrides = Self.load(Self.quickKey, from: defaults)
         disabledQuickActions = Set(defaults.stringArray(forKey: Self.disabledQuickKey) ?? [])
+        enabledQuickActions = Set(defaults.stringArray(forKey: Self.enabledQuickKey) ?? [])
         normalise()
     }
 
@@ -103,11 +133,11 @@ public final class HotkeyBindings: ObservableObject {
 
         globalOverrides = globalOverrides.filter { key, value in
             guard let action = GlobalAction(rawValue: key) else { return false }
-            return value != action.defaultHotkey
+            return value != action.defaultHotkey(followingLayout: false)
         }
         quickOverrides = quickOverrides.filter { key, value in
             guard let action = QuickAction(rawValue: key) else { return false }
-            return value != action.defaultHotkey
+            return value != action.defaultHotkey(followingLayout: false)
         }
 
         if globalOverrides.count != globalBefore { Self.save(globalOverrides, Self.globalKey, to: defaults) }
@@ -134,6 +164,12 @@ public final class HotkeyBindings: ObservableObject {
     }
 
     public func setHotkey(_ hotkey: Hotkey?, for action: QuickAction) {
+        // An off-by-default shortcut that is on only because it had a combination of its own would
+        // switch itself off when that combination is reset. Pinning the choice first keeps it on.
+        if !action.shortcutIsOnByDefault, isEnabled(action), !enabledQuickActions.contains(action.rawValue) {
+            enabledQuickActions.insert(action.rawValue)
+            defaults.set(Array(enabledQuickActions), forKey: Self.enabledQuickKey)
+        }
         if let hotkey, hotkey != action.defaultHotkey {
             quickOverrides[action.rawValue] = hotkey
         } else {
@@ -142,31 +178,53 @@ public final class HotkeyBindings: ObservableObject {
         Self.save(quickOverrides, Self.quickKey, to: defaults)
     }
 
+    /// Whether the action's shortcut is taken over while a preview is up.
     public func isEnabled(_ action: QuickAction) -> Bool {
-        !disabledQuickActions.contains(action.rawValue)
+        if disabledQuickActions.contains(action.rawValue) { return false }
+        if enabledQuickActions.contains(action.rawValue) { return true }
+        return isOnWithoutExplicitChoice(action)
+    }
+
+    /// Off-by-default shortcuts stay on for anyone who had already given one a combination of
+    /// their own: rebinding it was a clear statement that they use it, and an upgrade should not
+    /// quietly take it away.
+    private func isOnWithoutExplicitChoice(_ action: QuickAction) -> Bool {
+        action.shortcutIsOnByDefault || quickOverrides[action.rawValue] != nil
     }
 
     public func setEnabled(_ enabled: Bool, for action: QuickAction) {
-        if enabled { disabledQuickActions.remove(action.rawValue) }
-        else { disabledQuickActions.insert(action.rawValue) }
+        // Recorded explicitly either way, so the choice holds whatever later happens to the
+        // combination itself.
+        disabledQuickActions.remove(action.rawValue)
+        enabledQuickActions.remove(action.rawValue)
+        if enabled != isOnWithoutExplicitChoice(action) || !action.shortcutIsOnByDefault {
+            if enabled { enabledQuickActions.insert(action.rawValue) }
+            else { disabledQuickActions.insert(action.rawValue) }
+        }
         defaults.set(Array(disabledQuickActions), forKey: Self.disabledQuickKey)
+        defaults.set(Array(enabledQuickActions), forKey: Self.enabledQuickKey)
     }
 
     public func resetToDefaults() {
         globalOverrides = [:]
         quickOverrides = [:]
         disabledQuickActions = []
+        enabledQuickActions = []
         defaults.removeObject(forKey: Self.globalKey)
         defaults.removeObject(forKey: Self.quickKey)
         defaults.removeObject(forKey: Self.disabledQuickKey)
+        defaults.removeObject(forKey: Self.enabledQuickKey)
     }
 
     /// Any other action already using this combination — surfaced by the recorder as a warning.
+    ///
+    /// A quick action whose shortcut is switched off is not using its combination, so it is no
+    /// conflict.
     public func conflict(with hotkey: Hotkey, excludingGlobal: GlobalAction? = nil, excludingQuick: QuickAction? = nil) -> String? {
         for action in GlobalAction.allCases where action != excludingGlobal {
             if self.hotkey(for: action) == hotkey { return action.title }
         }
-        for action in QuickAction.allCases where action != excludingQuick {
+        for action in QuickAction.allCases where action != excludingQuick && isEnabled(action) {
             if self.hotkey(for: action) == hotkey { return action.title }
         }
         return nil

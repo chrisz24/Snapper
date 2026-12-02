@@ -36,11 +36,23 @@ public enum PermissionsChecker {
     /// Takes the bundle to open because it is not always this one: an update installs to
     /// /Applications, so a copy running from anywhere else has to hand over to the new bundle
     /// rather than start itself again.
-    public static func relaunch(_ bundleURL: URL = Bundle.main.bundleURL) {
+    ///
+    /// Quits only once the new copy has actually been opened. If opening it fails, this copy stays
+    /// up and `onFailure` hears why — quitting anyway would leave the user with no Snapper at all.
+    public static func relaunch(_ bundleURL: URL = Bundle.main.bundleURL,
+                                onFailure: (@MainActor @Sendable (Error) -> Void)? = nil) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: bundleURL, configuration: configuration) { _, _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: configuration) { _, error in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let error {
+                        onFailure?(error)
+                    } else {
+                        NSApp.terminate(nil)
+                    }
+                }
+            }
         }
     }
 }

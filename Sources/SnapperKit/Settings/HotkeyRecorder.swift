@@ -136,7 +136,10 @@ public final class RecorderButton: NSButton {
     }
 
     private func capture(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Only ⌘ ⌥ ⌃ ⇧ count. Caps Lock, and the numeric-pad and function flags every arrow key
+        // carries, are not modifiers a shortcut can use — counting them let Caps Lock + A through
+        // as a "modified" combination that then registered as a bare A.
+        let modifiers = event.modifierFlags.intersection(Hotkey.shortcutModifiers)
 
         if event.keyCode == UInt16(kVK_Escape), modifiers.isEmpty {
             isRecording = false
@@ -145,22 +148,32 @@ public final class RecorderButton: NSButton {
 
         if event.keyCode == UInt16(kVK_Delete), modifiers.isEmpty {
             hotkey = nil
-            onChange?(nil)
-            isRecording = false
-            return true
-        }
-
-        // A bare key would fire constantly while typing anywhere else.
-        guard !modifiers.isEmpty else {
-            NSSound.beep()
+            finishRecording(reporting: nil)
             return true
         }
 
         let candidate = Hotkey(keyCode: UInt32(event.keyCode), modifiers: modifiers)
+
+        // A bare key, or Shift alone, would fire constantly while typing anywhere else; ⌘Q, ⌘Tab
+        // and ⌘Space belong to the system. Refused, and the recorder stays armed for another try.
+        guard !candidate.isLikelyReserved else {
+            NSSound.beep()
+            return true
+        }
+
         hotkey = candidate
-        onChange?(candidate)
-        isRecording = false
+        finishRecording(reporting: candidate)
         return true
+    }
+
+    /// Ends recording *before* reporting the change.
+    ///
+    /// The other order re-registered every shortcut while they were all still suspended, and a
+    /// suspended registration always "succeeds" — so a combination another app owns was never
+    /// flagged, and recording any shortcut cleared every existing warning.
+    private func finishRecording(reporting newValue: Hotkey?) {
+        isRecording = false
+        onChange?(newValue)
     }
 
     public override func resignFirstResponder() -> Bool {
@@ -169,31 +182,58 @@ public final class RecorderButton: NSButton {
     }
 
     /// A settings window closed mid-recording would otherwise leave every shortcut suspended with
-    /// nothing left alive to switch them back on.
+    /// nothing left alive to switch them back on. Switching to another app is the same story: the
+    /// window stops being key, the recorder hears no more keys, and every global shortcut stayed
+    /// off until the user happened to come back.
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { isRecording = false }
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
+        }
+        guard let window else {
+            isRecording = false
+            return
+        }
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.isRecording = false }
+        }
     }
 
+    private var resignObserver: NSObjectProtocol?
+
     deinit {
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+        }
         if isRecording {
             MainActor.assumeIsolated { HotkeyManager.shared.resumeAll() }
         }
     }
 }
 
-/// A recorder plus a clear button, which is how both settings tabs present a shortcut.
+/// A recorder plus a reset button, which is how both settings tabs present a shortcut.
+///
+/// Always shows the combination that is actually live. Clearing a shortcut restores its default,
+/// so the field shows that default rather than reading "Click to set" while it still works.
 struct ShortcutField: View {
-    @Binding var hotkey: Hotkey?
+    /// The live combination; nil only for a shortcut with no default.
+    let hotkey: Hotkey?
+    let defaultHotkey: Hotkey?
     var isEnabled: Bool = true
     var onChange: (Hotkey?) -> Void
 
+    private var isCustomised: Bool { hotkey != defaultHotkey }
+
     var body: some View {
         HStack(spacing: 4) {
-            HotkeyRecorder(hotkey: $hotkey) { onChange($0) }
+            HotkeyRecorder(hotkey: .constant(hotkey)) { onChange($0) }
                 .frame(width: 128, height: 22)
             Button {
-                hotkey = nil
                 onChange(nil)
             } label: {
                 Image(systemName: "xmark.circle.fill")
@@ -201,8 +241,8 @@ struct ShortcutField: View {
             }
             .buttonStyle(.plain)
             .help("Reset to the default")
-            .opacity(hotkey == nil ? 0 : 1)
-            .disabled(hotkey == nil)
+            .opacity(isCustomised ? 1 : 0)
+            .disabled(!isCustomised)
         }
         .disabled(!isEnabled)
     }

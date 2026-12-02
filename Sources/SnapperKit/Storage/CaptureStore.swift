@@ -27,22 +27,29 @@ public final class CaptureStore: ObservableObject {
 
     private let indexURL: URL
     private let thumbnailDirectory: URL
+    /// Where unsaved captures live, so an entry reopened from the menu knows it is still one.
+    private let scratchDirectory: URL
     private let thumbnailMaxEdge: CGFloat = 320
 
-    public init(directory: URL = AppInfo.supportDirectory) {
+    public init(directory: URL? = nil, scratchDirectory: URL? = nil) {
+        let directory = directory ?? AppInfo.supportDirectory
         self.indexURL = directory.appendingPathComponent("history.json")
         self.thumbnailDirectory = directory.appendingPathComponent("Thumbnails", isDirectory: true)
+        self.scratchDirectory = scratchDirectory ?? directory.appendingPathComponent("Scratch", isDirectory: true)
         try? FileManager.default.createDirectory(at: thumbnailDirectory, withIntermediateDirectories: true)
         load()
     }
 
     // MARK: - Recording
 
-    public func record(_ result: CaptureResult, limit: Int) {
+    /// Records a capture, replacing any entry for the same file — and for `previousURL`, when the
+    /// capture has just moved there from somewhere else. Without that, saving an unsaved capture
+    /// left its scratch entry behind as a dead duplicate that answered "no longer there".
+    public func record(_ result: CaptureResult, limit: Int, replacing previousURL: URL? = nil) {
         // Captures still sitting in scratch are recorded too. With automatic saving off they are
         // the normal case, and leaving them out would make every unsaved capture unreachable the
-        // moment its preview expired. `ScratchCleaner` ages them out, and `load()` drops entries
-        // whose files have gone, so the index cannot go stale.
+        // moment its preview expired. `ScratchCleaner` ages them out, and `dropMissing()` removes
+        // entries whose files have gone, so the index cannot go stale.
         let thumbnailURL = writeThumbnail(for: result)
         let entry = HistoryEntry(
             id: UUID(),
@@ -55,34 +62,38 @@ public final class CaptureStore: ObservableObject {
             scale: result.scale
         )
 
-        entries.removeAll { $0.fileURL == result.fileURL }
+        let replaced = Set([result.fileURL, previousURL].compactMap { $0?.standardizedFileURL })
+        discard(entries.filter { replaced.contains($0.fileURL.standardizedFileURL) })
         entries.insert(entry, at: 0)
         prune(to: limit)
         save()
     }
 
-    /// Follows a capture that moved, so "Save As…" does not orphan its history entry.
-    public func updateLocation(from oldURL: URL, to newURL: URL) {
-        guard let index = entries.firstIndex(where: { $0.fileURL == oldURL }) else { return }
-        entries[index].fileURL = newURL
+    public func remove(_ entry: HistoryEntry) {
+        discard([entry])
         save()
     }
 
-    public func remove(_ entry: HistoryEntry) {
-        entries.removeAll { $0.id == entry.id }
-        if let thumbnailURL = entry.thumbnailURL {
-            try? FileManager.default.removeItem(at: thumbnailURL)
-        }
+    /// Forgets whatever entry points at `url` — the capture was deleted or binned, and must stop
+    /// appearing in the menu with a thumbnail of what the user just threw away.
+    public func remove(fileURL url: URL) {
+        let gone = entries.filter { $0.fileURL.standardizedFileURL == url.standardizedFileURL }
+        guard !gone.isEmpty else { return }
+        discard(gone)
         save()
     }
 
     public func clear() {
-        for entry in entries {
-            if let thumbnailURL = entry.thumbnailURL {
-                try? FileManager.default.removeItem(at: thumbnailURL)
-            }
-        }
-        entries = []
+        discard(entries)
+        save()
+    }
+
+    /// Drops entries whose files no longer exist — after the scratch folder has been pruned, or a
+    /// file was deleted in Finder — along with their thumbnails.
+    public func dropMissing() {
+        let missing = entries.filter(Self.isGone)
+        guard !missing.isEmpty else { return }
+        discard(missing)
         save()
     }
 
@@ -92,13 +103,19 @@ public final class CaptureStore: ObservableObject {
               let (image, scale) = try? ScreencaptureCLIEngine.loadImage(at: entry.fileURL)
         else { return nil }
 
+        // A file still in scratch is still unsaved. Treating it as saved offered Reveal in Finder
+        // (which opened the hidden support folder), sent it to the Trash on delete, and made
+        // markup write a second copy instead of updating the working one.
+        let scratch = scratchDirectory.standardizedFileURL.path + "/"
+        let isTemporary = entry.fileURL.standardizedFileURL.path.hasPrefix(scratch)
+
         return CaptureResult(
             fileURL: entry.fileURL,
             image: image,
             scale: scale,
-            mode: .region,
+            mode: CaptureCoordinator.mode(named: entry.modeName),
             createdAt: entry.createdAt,
-            isTemporary: false
+            isTemporary: isTemporary
         )
     }
 
@@ -111,13 +128,47 @@ public final class CaptureStore: ObservableObject {
 
     private func prune(to limit: Int) {
         guard entries.count > limit, limit > 0 else { return }
-        let dropped = entries.suffix(from: limit)
+        discard(Array(entries.suffix(from: limit)))
+    }
+
+    /// Removes entries and the thumbnails that belong to them. Every path that drops an entry goes
+    /// through here: dropping one without its thumbnail is how copies of discarded and
+    /// pre-redaction captures used to pile up in Thumbnails, surviving even Clear History.
+    private func discard(_ dropped: [HistoryEntry]) {
+        guard !dropped.isEmpty else { return }
+        let ids = Set(dropped.map(\.id))
         for entry in dropped {
             if let thumbnailURL = entry.thumbnailURL {
                 try? FileManager.default.removeItem(at: thumbnailURL)
             }
         }
-        entries = Array(entries.prefix(limit))
+        entries.removeAll { ids.contains($0.id) }
+    }
+
+    /// Whether an entry's file is really gone, rather than on a drive that is not plugged in or a
+    /// server that is not mounted right now. Those come back, and their history should be there
+    /// when they do — not wiped by a check that happened to run while the laptop was undocked.
+    nonisolated static func isGone(_ entry: HistoryEntry) -> Bool {
+        let url = entry.fileURL.standardizedFileURL
+        guard !FileManager.default.fileExists(atPath: url.path) else { return false }
+        let components = url.pathComponents   // "/", "Volumes", "<name>", …
+        if components.count > 2, components[1] == "Volumes" {
+            let volume = "/Volumes/" + components[2]
+            return FileManager.default.fileExists(atPath: volume)
+        }
+        return true
+    }
+
+    /// Deletes thumbnails no entry refers to — left behind by earlier versions, or by a crash
+    /// between writing a thumbnail and saving the index.
+    private func removeOrphanedThumbnails() {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: thumbnailDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) else { return }
+        let referenced = Set(entries.compactMap { $0.thumbnailURL?.standardizedFileURL.lastPathComponent })
+        for file in files where !referenced.contains(file.lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     private func writeThumbnail(for result: CaptureResult) -> URL? {
@@ -139,12 +190,22 @@ public final class CaptureStore: ObservableObject {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: indexURL),
-              let decoded = try? JSONDecoder().decode([HistoryEntry].self, from: data)
-        else { return }
+        defer { removeOrphanedThumbnails() }
+        guard let data = try? Data(contentsOf: indexURL) else { return }
+
+        // Decoded entry by entry, so one unreadable record costs that record rather than the whole
+        // history — the next save would otherwise have overwritten everything with an empty list.
+        guard let raw = try? JSONSerialization.jsonObject(with: data) as? [Any] else { return }
+        let decoder = JSONDecoder()
+        let decoded = raw.compactMap { element -> HistoryEntry? in
+            guard let elementData = try? JSONSerialization.data(withJSONObject: element) else { return nil }
+            return try? decoder.decode(HistoryEntry.self, from: elementData)
+        }
+        entries = decoded
         // Files the user deleted or moved elsewhere should not linger as dead menu items.
-        entries = decoded.filter { FileManager.default.fileExists(atPath: $0.fileURL.path) }
-        if entries.count != decoded.count { save() }
+        let missing = entries.filter(Self.isGone)
+        discard(missing)
+        if entries.count != raw.count { save() }
     }
 
     private func save() {

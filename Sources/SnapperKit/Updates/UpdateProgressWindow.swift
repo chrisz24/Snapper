@@ -82,6 +82,12 @@ public final class UpdateProgressWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    /// For a second Install click while a download is already running: show the one in progress
+    /// rather than ignoring the click or starting another.
+    public func bringToFront() {
+        panel?.orderFrontRegardless()
+    }
+
     public func close() {
         // Cleared first so windowWillClose does not read this as the user cancelling.
         onCancel = nil

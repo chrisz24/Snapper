@@ -13,9 +13,12 @@ work on the capture while its preview is still on screen**.
   Esc-to-cancel all behave exactly as you already expect.
 - **⇧⌘O** — drag a selection and get its **text** on the clipboard.
 - **Quick actions** — while the preview thumbnail is up, `⌘C` copies it and dismisses the preview,
-  `⌘S` opens a save panel, `⌘O` reads its text, `⌘E` opens markup, `⌘⌫` discards it.
-- **The preview itself** — click it to mark it up in Snapper's own editor (Open in Preview is still in
-  the right-click menu), drag it out to drop the file elsewhere, hit the **×**
+  `⌘S` opens a save panel, `⌘O` reads its text, `⌘E` opens markup, `⌘⌫` discards it, `⌘⎋` dismisses
+  it. Save to Default Folder, Reveal in Finder and Open in Preview have shortcuts too (`⌘⇧S`, `⌘R`,
+  `⌘↩`), switched off by default because other apps rely on those combinations.
+- **The preview itself** — click it to mark it up in Snapper's own editor (or, if you prefer, set
+  clicks to open it in Preview under **Settings → General**), drag it out to drop the file elsewhere,
+  hit the **×**
   in its corner to dismiss it, or **right-click for the full menu** of everything the shortcuts do.
   Choosing an item closes the preview. The countdown pauses while you hover or while the menu is
   open, so it never disappears mid-decision.
@@ -57,9 +60,12 @@ For a shortcut like `⌘C` to act on the preview from wherever you happen to be,
 that key system-wide — so **while a preview is on screen, `⌘C` in another app copies the screenshot
 instead of your selection.** This is deliberate, and it is bounded:
 
-- it lasts only as long as the preview (5 seconds by default),
+- it lasts only as long as the preview (5 seconds by default, and never longer than 5 seconds when
+  the preview is switched off),
 - the preview shows you which shortcuts are currently taken over,
-- and the keys are handed straight back the moment you click, switch apps, or the preview expires.
+- the keys are handed straight back the moment you click anywhere outside the preview, switch
+  apps, or the preview expires,
+- and they stand down while Snapper's own Save panel or text review window has the keyboard.
 
 If you would rather never risk it, **Settings → Quick Actions** offers *Only while pointing at the
 preview*, which never touches your shortcuts, or you can rebind the actions to combinations nothing
@@ -81,8 +87,11 @@ else uses.
 - **Preserve line breaks** — text comes back laid out as it appeared on screen.
 - **Join wrapped lines into paragraphs** *(default)* — lines broken only to fit the width are
   rejoined into flowing prose, real paragraph breaks are kept, headings stay on their own line, and
-  words split across a break are made whole again.
+  words split across a break are made whole again. Hyphens that belong to the text — in URLs,
+  numbers, or compounds like "Anglo-Saxon" — are kept.
 - **Single line** — everything on one line. Useful for URLs, IDs, and serial numbers.
+
+Text set in columns is read a column at a time rather than straight across the gutter.
 
 ## Recording your own shortcuts
 

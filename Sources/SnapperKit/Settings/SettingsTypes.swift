@@ -28,6 +28,18 @@ public enum ImageFormat: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// What a click on the preview thumbnail does.
+public enum PreviewClickAction: String, CaseIterable, Codable, Sendable {
+    case markup, openInPreview
+
+    public var displayName: String {
+        switch self {
+        case .markup: "Opens markup"
+        case .openInPreview: "Opens in Preview"
+        }
+    }
+}
+
 public enum PreviewCorner: String, CaseIterable, Codable, Sendable {
     case bottomRight, bottomLeft, topRight, topLeft
 

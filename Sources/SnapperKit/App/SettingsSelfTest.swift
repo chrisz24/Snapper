@@ -41,9 +41,9 @@ public enum SettingsSelfTest {
             print("    \u{001B}[2m·\u{001B}[0m macOS denied activation to this terminal-launched run "
                   + "(frontmost: \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")); "
                   + "key-window check not applicable")
-            // The recorder reclaims focus itself when clicked, which is the path that matters.
-            check("a recorder reclaims focus when clicked in an unfocused window",
-                  window?.canBecomeKey == true)
+            // The recorder reclaims focus itself when clicked, which is the path that matters —
+            // but that needs a real click, so it is noted rather than asserted here.
+            print("    \u{001B}[2m·\u{001B}[0m recorder focus reclaim needs a real click; not checked")
         }
 
         if let window {
@@ -187,9 +187,11 @@ public enum SettingsSelfTest {
 
         // Entries 79-82 on this machine carry no parameters at all; malformed rows must be
         // skipped rather than crashing the scan.
+        // A combination macOS assigns to nothing, so the scan has to walk every entry — malformed
+        // ones included — and still come back with no conflict.
+        let unassigned = Hotkey(keyCode: UInt32(kVK_F19), modifiers: [.command, .option, .control, .shift])
         check("malformed system entries are survived",
-              SystemShortcuts.conflict(with: Hotkey(keyCode: 123, modifiers: [.control])) == nil
-              || true)
+              SystemShortcuts.conflict(with: unassigned) == nil)
         // The capture defaults now deliberately overlap macOS's own screenshot combinations, so
         // the honest assertion is that their reported status tracks the system's actual state.
         check("the shipped capture default tracks the system's state",

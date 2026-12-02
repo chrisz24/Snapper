@@ -36,6 +36,10 @@ public final class HUD {
     }
 
     public func show(_ message: String, style: Style = .success, duration: TimeInterval = 1.6) {
+        // "Show confirmations" governs the confirmations — "Copied", "Saved to …". Failures and
+        // information the user needs to act on are shown regardless.
+        if style == .success && !SettingsStore.shared.showHUD { return }
+
         dismissTask?.cancel()
         hideImmediately()
 
@@ -89,7 +93,15 @@ public final class HUD {
             context.duration = 0.2
             panel.animator().alphaValue = 0
         } completionHandler: { [weak self] in
-            self?.hideImmediately()
+            // Only the panel that faded. A message shown during the fade has replaced it, and
+            // hiding "whatever is current" took the new message down within a fifth of a second.
+            MainActor.assumeIsolated {
+                guard let self, self.panel === panel else {
+                    panel.orderOut(nil)
+                    return
+                }
+                self.hideImmediately()
+            }
         }
     }
 

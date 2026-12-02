@@ -29,6 +29,9 @@ final class PreviewPanel: NSPanel {
         isMovableByWindowBackground = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         animationBehavior = .none
+        // Snapper is almost never the active app while a preview is up, and AppKit suppresses
+        // tooltips for inactive apps — so "Click to mark up" and the rest never appeared.
+        allowsToolTipsWhenApplicationIsInactive = true
     }
 }
 

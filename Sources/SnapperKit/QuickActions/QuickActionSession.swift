@@ -12,6 +12,7 @@ public final class QuickActionSession {
     private let bindings: HotkeyBindings
     private var tokens: [HotkeyToken] = []
     private var appSwitchObserver: NSObjectProtocol?
+    private var clickMonitor: Any?
 
     public private(set) var isActive = true
     public private(set) var keysAreGrabbed = false
@@ -55,29 +56,64 @@ public final class QuickActionSession {
         tokens = []
     }
 
-    /// Releases the keys the moment the user moves to another app, so a ⌘C meant for their editor
-    /// is never swallowed by a preview they have already mentally moved on from.
-    public func releaseOnAppSwitch() {
-        guard appSwitchObserver == nil else { return }
+    /// How long after a capture an app activation is treated as the capture's own churn — the
+    /// selection UI handing focus back — rather than the user switching away.
+    nonisolated static let settleInterval: TimeInterval = 0.4
 
-        // Settle first: the capture itself churns the frontmost app.
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
-            guard let self, self.isActive else { return }
+    /// Releases the keys the moment the user moves on: switches to another app, or clicks anywhere
+    /// outside Snapper — including back into the app they captured from, which a switch alone never
+    /// notices — so a ⌘C meant for their editor is never swallowed by a preview they have already
+    /// mentally moved on from.
+    public func releaseWhenUserMovesOn() {
+        guard appSwitchObserver == nil, isActive else { return }
 
-            self.appSwitchObserver = NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.didActivateApplicationNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                // Our own activation (for the Save panel) must not count as switching away.
-                guard app?.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
-                MainActor.assumeIsolated {
-                    self?.invalidate()
-                }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let startedAt = Date()
+        // The app the capture was taken from. Its re-activation during the settle window is the
+        // capture finishing, not the user leaving.
+        //
+        // If the capture tool is still frontmost when this runs — its exit can reach us before the
+        // workspace has noticed — there is no baseline yet: the first app to come forward during
+        // the settle window becomes it, instead of counting as the user leaving.
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        var baselinePID = Self.isCaptureTool(frontmost) ? nil : frontmost?.processIdentifier
+
+        // Installed straight away rather than after the settle delay: a switch made inside that
+        // window used to go unseen, leaving the keys grabbed until the preview expired.
+        appSwitchObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            // Our own activation (the Save panel, the editor) is not switching away.
+            guard let app, app.processIdentifier != ownPID else { return }
+
+            let settling = Date().timeIntervalSince(startedAt) < Self.settleInterval
+            let isCaptureTool = Self.isCaptureTool(app)
+            if settling && (isCaptureTool || app.processIdentifier == baselinePID || baselinePID == nil) {
+                if !isCaptureTool { baselinePID = app.processIdentifier }
+                return
+            }
+            MainActor.assumeIsolated {
+                self?.invalidate()
             }
         }
+
+        // A global monitor only ever sees events bound for other apps, so clicks on the preview
+        // itself, or in Snapper's own windows, never end the session. Mouse events need no
+        // Accessibility permission, unlike key events.
+        clickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.invalidate()
+            }
+        }
+    }
+
+    private nonisolated static func isCaptureTool(_ app: NSRunningApplication?) -> Bool {
+        app?.executableURL?.standardizedFileURL == ScreencaptureCLIEngine.executable
     }
 
     private func fire(_ action: QuickAction) {
@@ -89,20 +125,32 @@ public final class QuickActionSession {
         guard isActive else { return }
         isActive = false
         releaseKeys()
+        removeObservers()
+        onExpire?()
+    }
+
+    private func removeObservers() {
         if let appSwitchObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(appSwitchObserver)
             self.appSwitchObserver = nil
         }
-        onExpire?()
+        if let clickMonitor {
+            NSEvent.removeMonitor(clickMonitor)
+            self.clickMonitor = nil
+        }
     }
 
     deinit {
         let captured = tokens
         let observer = appSwitchObserver
+        let monitor = clickMonitor
         Task { @MainActor in
             HotkeyManager.shared.unregister(captured)
             if let observer {
                 NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            }
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
             }
         }
     }

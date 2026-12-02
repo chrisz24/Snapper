@@ -47,7 +47,12 @@ public enum MarkupRenderer {
 
         if let cropRect, cropRect.width > 1, cropRect.height > 1 {
             let clamped = cropRect.intersection(full).integral
-            if clamped.width > 1, clamped.height > 1, let cropped = rendered.cropping(to: clamped) {
+            // The crop is in drawing space, which counts up from the bottom like everything else
+            // here, but `cropping(to:)` counts pixel rows down from the top. Passed through
+            // unflipped, a crop of the top half exported the bottom half.
+            let rows = CGRect(x: clamped.minX, y: CGFloat(height) - clamped.maxY,
+                              width: clamped.width, height: clamped.height)
+            if clamped.width > 1, clamped.height > 1, let cropped = rendered.cropping(to: rows) {
                 return cropped
             }
         }
@@ -58,10 +63,15 @@ public enum MarkupRenderer {
     public static func pixelate(_ image: CGImage, blockSize: CGFloat = 14) -> CGImage? {
         let input = CIImage(cgImage: image)
         guard let filter = CIFilter(name: "CIPixellate") else { return nil }
-        filter.setValue(input, forKey: kCIInputImageKey)
+        // Each block takes its colour from a point at its centre. Along the right and top edges
+        // that point falls outside the image unless the width and height happen to divide by the
+        // block size, and outside an unclamped image there is nothing, so those blocks came back
+        // transparent and the original showed through them. Clamped, the edge pixels stretch out
+        // to meet the sample and every block is filled.
+        filter.setValue(input.clampedToExtent(), forKey: kCIInputImageKey)
         filter.setValue(blockSize, forKey: kCIInputScaleKey)
         filter.setValue(CIVector(x: 0, y: 0), forKey: kCIInputCenterKey)
-        guard let output = filter.outputImage else { return nil }
+        guard let output = filter.outputImage?.cropped(to: input.extent) else { return nil }
         return CIContext().createCGImage(output, from: input.extent)
     }
 
@@ -74,6 +84,11 @@ public enum MarkupRenderer {
         context.saveGState()
         context.clip(to: rect)
         if let pixelated {
+            // Copy, not the usual source-over: the pixelated blocks *replace* what is under them.
+            // Drawn over the original, any block that is less than opaque — a capture's
+            // transparent shadow margin pixelates to transparent blocks, which can reach into
+            // the window beside it — let the very pixels being hidden show through.
+            context.setBlendMode(.copy)
             context.draw(pixelated, in: bounds)
         } else {
             // No Core Image available: a solid block still removes the information.

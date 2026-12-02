@@ -23,6 +23,13 @@ public struct GitHubRelease: Sendable, Equatable, Identifiable {
     /// What "Download" should open: the build if there is one, the release page otherwise.
     public var downloadURL: URL { asset?.url ?? pageURL }
 
+    /// The attached installer package, if the best download is one. Nil for a release that only
+    /// carries a `.dmg` or `.zip`, which Install cannot open in place.
+    public var installerPackage: Asset? {
+        guard let asset, asset.isInstallerPackage else { return nil }
+        return asset
+    }
+
     public struct Asset: Sendable, Equatable {
         public let name: String
         public let url: URL
@@ -32,6 +39,13 @@ public struct GitHubRelease: Sendable, Equatable, Identifiable {
         public var sizeLabel: String {
             guard byteCount > 0 else { return "" }
             return ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file)
+        }
+
+        /// Whether this is a `.pkg` — the one kind of download the updater installs in place. The
+        /// single place that rule lives, so the alert, the installer, the command line and the
+        /// self-test cannot disagree about it.
+        public var isInstallerPackage: Bool {
+            name.lowercased().hasSuffix(".pkg")
         }
     }
 }

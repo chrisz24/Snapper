@@ -35,6 +35,18 @@ enum Harness {
         }
     }
 
+    /// Unwraps a test's setup, failing the test rather than letting it pass vacuously when the
+    /// setup itself could not be made.
+    static func require<T>(_ value: T?, _ what: String) throws -> T {
+        guard let value else { throw SetupFailure(what: what) }
+        return value
+    }
+
+    struct SetupFailure: Error, CustomStringConvertible {
+        let what: String
+        var description: String { "could not set up \(what)" }
+    }
+
     static func expect(
         _ condition: Bool,
         _ message: @autoclosure () -> String = "",
