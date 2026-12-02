@@ -3,6 +3,26 @@
 Notable changes per release. `scripts/release.sh` reads the section matching the version it is
 publishing and uses it as the release notes, so what is written here is what people see on GitHub.
 
+## 0.2.0
+
+- **Updates install themselves.** Snapper now finds, downloads and installs a new version in place and
+  reopens, with no installer to click through. Check for Updates… is still in the menu bar, and
+  **Settings → About** can install updates automatically if you would rather not be asked. Every
+  update's signature is verified before it is installed. Copies older than this one are offered it
+  the old way, through the installer, one last time.
+- **Clicking the preview opens Snapper's own markup editor.** Settings → General switches clicks back
+  to Preview if you prefer that.
+- **More quick actions.** ⌘⎋ dismisses the preview. Save to Default Folder, Reveal in Finder and Open
+  in Preview can have shortcuts too; those are off until you turn them on.
+- **Better text recognition layout.** Text in columns is read a column at a time, and hyphens that
+  belong to the text, as in web addresses and compound words, are kept.
+- **Clearer help when Screen Recording is switched on but macOS still refuses it.**
+- Fixes throughout capture, markup, history, shortcuts and uninstalling.
+
+## 0.1.8
+
+- **Update checks keep going** while Snapper stays open, and run again when your Mac wakes.
+
 ## 0.1.7
 
 - **A Place tool in the markup palette.** Select it and a click puts down whatever shape you last

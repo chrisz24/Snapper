@@ -29,15 +29,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     /// present for that reason.
     private lazy var history = CaptureStore.shared
     private lazy var markup = MarkupWindowController(settings: settings)
-    private lazy var updates = UpdateChecker(settings: settings)
-    private lazy var updateScheduler = AutomaticUpdateScheduler { [weak self] in
-        guard let self, let outcome = await self.updates.checkIfDue(), !Task.isCancelled,
-              case .updateAvailable(let release) = outcome else { return }
-        UpdatePresenter.presentAvailable(release, current: self.updates.currentVersion,
-                                         trigger: .automatic) { [weak self] in
-            self?.updates.skip(release)
-        }
-    }
+    private lazy var updates = AppUpdater.shared
 
     private var cancellables = Set<AnyCancellable>()
     private var globalTokens: [HotkeyToken] = []
@@ -126,15 +118,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             runDiagnostic { [settings] in await SelfTest.run(settings: settings) }
             return
         }
-        if CommandLine.arguments.contains("--install-update") {
-            let downloadOnly = CommandLine.arguments.contains("--download-only")
-            Task {
-                exit(await UpdateInstallCLI.run(settings: settings, downloadOnly: downloadOnly))
-            }
-            return
-        }
         if CommandLine.arguments.contains("--update-check") {
-            runDiagnostic { [settings] in await UpdateSelfTest.run(settings: settings) }
+            runDiagnostic { await UpdateSelfTest.run() }
             return
         }
 
@@ -160,17 +145,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             PermissionsChecker.requestScreenRecordingAccess()
         }
 
-        scheduleAutomaticUpdateCheck()
-    }
-
-    // MARK: - Updates
-
-    private func scheduleAutomaticUpdateCheck() {
-        updateScheduler.start()
+        updates.start()
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
-        updateScheduler.stop()
         scratchTimer?.invalidate()
         // Quitting with the editor open — from the menu, or a relaunch after setup or an update —
         // must keep what was drawn, as closing the window would. Terminating closes no windows.
@@ -182,30 +160,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     /// The menu item. Unlike the automatic check this always reports back, including failures —
     /// someone who asked is waiting for an answer.
     @objc private func checkForUpdates() {
-        Task { [weak self] in
-            guard let self else { return }
-            // An automatic check already in flight used to make this click do nothing at all.
-            // Waiting for it costs a moment; the user's own check then answers as usual.
-            if self.updates.isChecking {
-                HUD.shared.show("Checking for updates…", style: .info)
-                while self.updates.isChecking {
-                    try? await Task.sleep(for: .milliseconds(200))
-                }
-            }
-            // The automatic check found one and its alert is up — that is the answer already.
-            guard !UpdatePresenter.isOfferingUpdate else { return }
-            switch await self.updates.check() {
-            case .updateAvailable(let release):
-                UpdatePresenter.presentAvailable(release, current: self.updates.currentVersion,
-                                                 trigger: .userRequested) { [weak self] in
-                    self?.updates.skip(release)
-                }
-            case .upToDate:
-                UpdatePresenter.presentUpToDate(current: self.updates.currentVersion)
-            case .failed(let error):
-                UpdatePresenter.presentFailure(error)
-            }
-        }
+        updates.checkForUpdates()
     }
 
     // MARK: - Diagnostics
@@ -246,8 +201,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private func cleanScratch() {
         guard !hasBeenUninstalled else { return }
         ScratchCleaner.prune()
-        // Update downloads abandoned by a crash or a quit mid-install, not only the next download.
-        UpdateInstaller.sweepStaleDownloads()
         // History was loaded before this ran, so entries for what was just pruned are dropped
         // here rather than lingering as dead menu items for the rest of the session.
         history.dropMissing()
@@ -276,7 +229,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 guard let self else { return }
                 // Between Remove Everything and Quit, nothing may recreate what was just removed.
                 self.hasBeenUninstalled = true
-                self.updateScheduler.stop()
+                self.updates.stop()
                 self.scratchTimer?.invalidate()
                 self.preview.dismiss(animated: false)
             }

@@ -10,6 +10,14 @@
 # Order matters: the app is notarized and stapled *first*, then the package and zip are built from
 # the stapled bundle. Done the other way round, the copy inside the installer would carry no ticket
 # and would still need a network to pass Gatekeeper.
+#
+# In-app updates: the zip is EdDSA-signed with Sparkle's sign_update (private key in the login
+# keychain) into update.json, which is attached to the release. The update host mirrors releases that
+# carry one into the feed named by SUFeedURL, usually within five minutes.
+#
+#   SNAPPER_NOTARY_PROFILE   notarytool keychain profile, if not "snapper-notary"
+#   UPDATE_MANIFEST_TOOL     where make_update_manifest.py lives
+#   UPDATE_HOST              ssh host of the update server, to publish at once instead of waiting
 set -euo pipefail
 
 VERSION="${1:-$(cat VERSION 2>/dev/null || true)}"
@@ -17,6 +25,7 @@ NAME="Snapper"
 DIST="dist"
 APP="$DIST/$NAME.app"
 PROFILE="${SNAPPER_NOTARY_PROFILE:-snapper-notary}"
+MANIFEST_TOOL="${UPDATE_MANIFEST_TOOL:-$HOME/.claude/skills/distribute/updates-host/make_update_manifest.py}"
 
 bold() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$1"; }
@@ -31,6 +40,7 @@ TAG="v$VERSION"
 PKG="$DIST/$NAME-$VERSION.pkg"
 ZIP="$DIST/$NAME-$VERSION.zip"
 SUMS="$DIST/$NAME-$VERSION-checksums.txt"
+MANIFEST="$DIST/update.json"
 
 # ---------------------------------------------------------------- preflight
 
@@ -48,6 +58,8 @@ if [ -n "$(git status --porcelain)" ]; then
   die "Commit or stash them first — a release should be reproducible from its tag."
 fi
 ok "working tree clean"
+# What gets tagged, whatever is committed while the notarization round trips run.
+COMMIT="$(git rev-parse HEAD)"
 
 git rev-parse "$TAG" >/dev/null 2>&1 && die "Tag $TAG already exists. Bump the version or delete the tag."
 gh release view "$TAG" >/dev/null 2>&1 && die "Release $TAG already exists on GitHub."
@@ -92,6 +104,10 @@ xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1 \
   || die "No notarization credentials for profile '$PROFILE'. Run: ./scripts/setup-notarization.sh"
 ok "notarization credentials accepted"
 
+# Without update.json the release would publish fine and never reach an installed copy.
+[ -f "$MANIFEST_TOOL" ] || die "make_update_manifest.py not found at $MANIFEST_TOOL — set UPDATE_MANIFEST_TOOL."
+ok "update manifest tool"
+
 # ---------------------------------------------------------------- build
 
 bold "==> tests"
@@ -107,7 +123,12 @@ bold "==> notarize the app"
 bold "==> package"
 # Both artefacts are cut from the stapled bundle, so each carries the ticket.
 rm -f "$ZIP"
-/usr/bin/ditto -c -k --keepParent "$APP" "$ZIP"
+# --norsrc --noextattr: otherwise ditto adds "._" files, which some unzip tools leave inside
+# Sparkle.framework, and Gatekeeper then rejects the app for unsealed contents.
+/usr/bin/ditto -c -k --norsrc --noextattr --keepParent "$APP" "$ZIP"
+# Captured first: `grep -q` closing the pipe early would fail the pipeline under pipefail.
+ZIP_LISTING="$(zipinfo -1 "$ZIP")"
+if grep -q '/\._' <<<"$ZIP_LISTING"; then die "$ZIP contains ._ metadata files"; fi
 ok "$ZIP ($(du -h "$ZIP" | cut -f1))"
 
 INSTALLER_IDENTITY="$INSTALLER_ID" ./scripts/make-pkg.sh "$APP" "$VERSION"
@@ -124,7 +145,8 @@ sed 's/^/  /' "$SUMS"
 # ---------------------------------------------------------------- notes
 
 NOTES_FILE="$(mktemp)"
-trap 'rm -f "$NOTES_FILE"' EXIT
+UPDATE_NOTES="$(mktemp)"
+trap 'rm -f "$NOTES_FILE" "$UPDATE_NOTES"' EXIT
 
 # Everything between this version's heading and the next one. The heading has to name exactly this
 # version — `## 0.2.0` or `## [0.2.0]`, optionally followed by a date — compared as a string, not as
@@ -163,6 +185,7 @@ else
   ok "notes built from the commit log${PREVIOUS_TAG:+ since $PREVIOUS_TAG}"
 fi
 
+cp "$NOTES_FILE" "$UPDATE_NOTES"
 cat >> "$NOTES_FILE" <<NOTES
 
 ## Install
@@ -179,24 +202,40 @@ Requires macOS 26 or later.
 \`$(basename "$ZIP")\` is the same build as a zip archive.
 NOTES
 
+# ---------------------------------------------------------------- in-app update
+
+bold "==> sign the in-app update"
+# From the notes as written in the changelog, before the install instructions are appended: someone
+# updating in place needs none of those.
+SIGN_UPDATE="$(find .build/artifacts -path '*Sparkle/bin/sign_update' -type f | head -1)"
+[ -x "$SIGN_UPDATE" ] || die "Sparkle's sign_update not found under .build/artifacts."
+python3 -I "$MANIFEST_TOOL" --version "$VERSION" \
+  --build "$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist")" \
+  --min-os "$(plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist")" \
+  --notes-file "$UPDATE_NOTES" --asset "$ZIP:macos:sparkle" \
+  --sparkle-sign --sign-update "$SIGN_UPDATE" -o "$MANIFEST"
+ok "$MANIFEST"
+
 # ---------------------------------------------------------------- publish
 
 bold "==> ready to publish"
 cat <<SUMMARY
   tag:     $TAG
-  commit:  $(git rev-parse --short HEAD) on $(git rev-parse --abbrev-ref HEAD)
+  commit:  $(git rev-parse --short "$COMMIT") on $(git rev-parse --abbrev-ref HEAD)
   remote:  $(git remote get-url origin 2>/dev/null || echo "none")
   assets:  $(basename "$PKG")
            $(basename "$ZIP")
            $(basename "$SUMS")
+           $(basename "$MANIFEST")
 
-This pushes the tag and publishes a public release. Both are visible immediately.
+This pushes the tag and publishes a public release. Both are visible immediately, and installed copies
+are offered the update as soon as the feed picks it up.
 SUMMARY
 read -r -p "  Publish? [y/N] " reply
 [[ "$reply" =~ ^[Yy]$ ]] || die "Stopped. Nothing was pushed; the artefacts are in $DIST/."
 
 bold "==> tagging"
-git tag -a "$TAG" -m "$NAME $VERSION"
+git tag -a "$TAG" -m "$NAME $VERSION" "$COMMIT"
 git push origin "$TAG"
 ok "pushed $TAG"
 
@@ -210,7 +249,7 @@ RELEASE_ARGS=(
 # A version with a suffix — 0.3.0-beta.1 — is published as a pre-release, which is exactly what
 # the updater's "Include pre-releases" setting filters on.
 case "$VERSION" in *-*) RELEASE_ARGS+=(--prerelease) ;; esac
-RELEASE_ARGS+=("$PKG" "$ZIP" "$SUMS")
+RELEASE_ARGS+=("$PKG" "$ZIP" "$SUMS" "$MANIFEST")
 
 gh release create "${RELEASE_ARGS[@]}"
 
@@ -218,5 +257,9 @@ echo
 printf '\033[32mreleased %s\033[0m\n' "$TAG"
 gh release view "$TAG" --json url --jq .url
 echo
-echo "Verify the updater sees it:"
+if [ -n "${UPDATE_HOST:-}" ]; then
+  ssh "$UPDATE_HOST" 'sudo systemctl start app-updates-mirror' \
+    || echo "could not reach $UPDATE_HOST; the feed picks the release up within five minutes anyway"
+fi
+echo "Verify the update feed has it:"
 echo "  $APP/Contents/MacOS/$NAME --update-check"

@@ -1,0 +1,39 @@
+{
+  "app": "Snapper",
+  "publisher": "Chris Zikopoulos",
+  "ids": {
+    "bundle_ids": ["com.zikopoulos.snapper"],
+    "team_id": "6N9UZU4A8S",
+    "github_repo": "chrisz24/Snapper"
+  },
+  "channels": {
+    "mac_direct": {
+      "enabled": true,
+      "version": "0.1.7",
+      "released": "2026-09-04",
+      "download_url": "https://github.com/chrisz24/Snapper/releases/latest",
+      "notarized": true
+    },
+    "github": { "enabled": true, "version": "0.1.7", "released": "2026-09-04", "visibility": "public" }
+  },
+  "updates": {
+    "feed": "self-hosted",
+    "slug": "snapper",
+    "feed_url": "https://updates.chrisziko.net/snapper/latest.json",
+    "appcast_url": "https://updates.chrisziko.net/snapper/appcast.xml",
+    "client": "sparkle",
+    "legacy": "0.1.x reads GitHub releases and needs a .pkg attached"
+  },
+  "privacy": {
+    "policy_url": "https://github.com/chrisz24/Snapper/blob/main/PRIVACY.md",
+    "policy_source": "PRIVACY.md",
+    "version": "1.0",
+    "updated": "2026-12-02",
+    "collects_data": false,
+    "tracking": false
+  },
+  "release": {
+    "script": "scripts/release.sh",
+    "command": "SNAPPER_NOTARY_PROFILE=<profile> UPDATE_HOST=<ssh host> make release"
+  }
+}

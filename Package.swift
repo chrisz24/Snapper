@@ -9,15 +9,22 @@ let package = Package(
         .executable(name: "SnapperTests", targets: ["SnapperTests"]),
         .library(name: "SnapperKit", targets: ["SnapperKit"]),
     ],
+    dependencies: [
+        // In-app updates from https://updates.chrisziko.net/snapper/appcast.xml
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
+    ],
     targets: [
         .executableTarget(
             name: "Snapper",
             dependencies: ["SnapperKit"],
             path: "Sources/Snapper",
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            // `make bundle` embeds Sparkle.framework in Contents/Frameworks.
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         .target(
             name: "SnapperKit",
+            dependencies: [.product(name: "Sparkle", package: "Sparkle")],
             path: "Sources/SnapperKit",
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [.linkedFramework("Carbon")]

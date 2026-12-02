@@ -76,6 +76,10 @@ bundle: build
 	     -e 's/__BUILD__/$(BUILD)/g' \
 	     Resources/Info.plist.in > "$(CONTENTS)/Info.plist"
 	@printf 'APPL????' > "$(CONTENTS)/PkgInfo"
+	@# Sparkle (in-app updates), found through the executable's @executable_path/../Frameworks rpath.
+	@SPARKLE="$$(find .build/artifacts -maxdepth 6 -type d -path '*Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework' | head -1)"; \
+	if [ -z "$$SPARKLE" ]; then echo "Sparkle.framework not found — run 'swift package resolve'"; exit 1; fi; \
+	mkdir -p "$(CONTENTS)/Frameworks" && ditto "$$SPARKLE" "$(CONTENTS)/Frameworks/Sparkle.framework"
 	@if [ -f Resources/AppIcon.icns ]; then cp Resources/AppIcon.icns "$(RES_DIR)/AppIcon.icns"; fi
 	@plutil -lint "$(CONTENTS)/Info.plist" > /dev/null
 	@echo "bundled → $(APP)  ($(VERSION), build $(BUILD))"
@@ -83,14 +87,14 @@ bundle: build
 sign: bundle
 	@if [ "$(CODESIGN_IDENTITY)" = "-" ]; then \
 		echo "signing ad-hoc — permission re-prompts after each rebuild (run 'make cert' to fix)"; \
-		codesign --force --sign - "$(APP)"; \
+		./scripts/sign-app.sh "$(APP)" --force --sign -; \
 	elif [ "$(CODESIGN_IDENTITY)" = "Snapper Dev" ]; then \
 		if [ -f "$(KEYCHAIN_PW)" ]; then \
 			printf 'unlock-keychain -p %s %s\n' "$$(cat "$(KEYCHAIN_PW)")" $(SIGN_KEYCHAIN) \
 				| security -i >/dev/null 2>&1 || true; \
 		fi; \
 		echo "signing with the local 'Snapper Dev' certificate — not notarizable"; \
-		codesign --force --keychain $(SIGN_KEYCHAIN) --sign "Snapper Dev" "$(APP)"; \
+		./scripts/sign-app.sh "$(APP)" --force --keychain $(SIGN_KEYCHAIN) --sign "Snapper Dev"; \
 	else \
 		if [ -f "$(DIST_PW)" ]; then \
 			printf 'unlock-keychain -p %s %s\n' "$$(cat "$(DIST_PW)")" $(DIST_KEYCHAIN) \
@@ -98,9 +102,9 @@ sign: bundle
 		fi; \
 		echo "signing with '$(CODESIGN_IDENTITY)'"; \
 		echo "  + hardened runtime and a secure timestamp, both required for notarization"; \
-		codesign --force --options runtime --timestamp --sign "$(CODESIGN_IDENTITY)" "$(APP)"; \
+		./scripts/sign-app.sh "$(APP)" --force --options runtime --timestamp --sign "$(CODESIGN_IDENTITY)"; \
 	fi
-	@codesign --verify --verbose=1 "$(APP)" 2>&1 | sed 's/^/  /'
+	@codesign --verify --deep --strict --verbose=1 "$(APP)" 2>&1 | sed 's/^/  /'
 	@codesign -d -r- "$(APP)" 2>&1 | grep designated | sed 's/^/  /'
 
 app: sign
@@ -243,11 +247,13 @@ INSTALLER_ID := $(shell security find-identity -v -p basic 2>/dev/null | sed -n 
 pkg: app
 	@INSTALLER_IDENTITY="$(INSTALLER_ID)" ./scripts/make-pkg.sh "$(APP)" "$(VERSION)"
 
-# The zip is what a future in-app updater would download; the installer is what a person downloads.
-# ditto rather than zip, because a .app's symlinks and extended attributes matter.
+# The zip is what the in-app updater downloads; the installer is what a person downloads. ditto
+# rather than zip, because the symlinks inside Sparkle.framework matter. --norsrc --noextattr, because
+# otherwise it adds "._" files that some unzip tools leave inside the framework, and Gatekeeper then
+# rejects the app.
 zip: app
 	@rm -f "$(ZIP)"
-	@/usr/bin/ditto -c -k --keepParent "$(APP)" "$(ZIP)"
+	@/usr/bin/ditto -c -k --norsrc --noextattr --keepParent "$(APP)" "$(ZIP)"
 	@echo "$(ZIP)  ($$(du -h "$(ZIP)" | cut -f1))"
 
 notarize: app

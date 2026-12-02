@@ -125,21 +125,17 @@ Snapper never rewrites your system shortcut settings on your behalf.
 
 ## Updates
 
-**Menu bar → Check for Updates…** asks whether a newer release has been published, and Snapper also
-checks once a day on its own while running. It checks shortly after launch, revisits the daily
-due date every 15 minutes, and checks again when your Mac wakes. Nothing is downloaded or installed on your behalf: if there is an
-update you get its version, size and release notes, and the choice of **Install**, **Later**, or
-**Skip This Version**.
+Snapper checks for a new version once a day, and whenever you choose **Menu bar → Check for
+Updates…**. If there is one you see its release notes and choose to install it, be reminded later, or
+skip it. Installing happens in place: Snapper downloads the update, verifies it, replaces itself and
+reopens. macOS asks for a password only if your account cannot change the copy in `/Applications`,
+which is usual after installing from the `.pkg`.
 
-**Install** does it in place — no trip to a browser and no hunting for a downloaded file. Snapper
-fetches the installer, checks it is signed by the same developer as your copy and that macOS accepts
-it, then hands it to the system installer. macOS asks for your password at that point, as it does
-for any installer, because the app lives in `/Applications` and only the system can replace it.
+**Settings → About** has the switches: automatic checks, downloading and installing without asking
+(off by default), and whether pre-releases count.
 
-The check sends nothing about you or your machine, and needs no account. **About** in Settings has
-the switches: automatic checks on or off, whether pre-releases count, when it last checked, and a way
-to un-skip a version you skipped. Pre-releases are excluded by default, so a published beta never
-nags a stable install.
+The check is a plain request to `updates.chrisziko.net` carrying the app's name and version. See
+**[PRIVACY.md](PRIVACY.md)**. Updating is done by [Sparkle](https://sparkle-project.org).
 
 ## Building from source
 

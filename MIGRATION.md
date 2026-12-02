@@ -11,7 +11,7 @@ machine they were created on.
 ## 2. Build
 
 ```bash
-make test      # 100 unit tests, no permissions needed
+make test      # 148 unit tests, no permissions needed
 make app       # build + bundle + sign into dist/
 ```
 
@@ -44,12 +44,12 @@ dist/Snapper.app/Contents/MacOS/Snapper --self-test
 ## 5. Verify the whole thing
 
 ```bash
-make test                                                  # 100 unit tests
+make test                                                  # 148 unit tests
 dist/Snapper.app/Contents/MacOS/Snapper --ocr-test         # text recognition, no permissions
 dist/Snapper.app/Contents/MacOS/Snapper --preview-test     # preview, key grab, multi-display
 dist/Snapper.app/Contents/MacOS/Snapper --settings-test    # settings window, shortcut recorder
 dist/Snapper.app/Contents/MacOS/Snapper --self-test        # full capture pipeline (needs permission)
-dist/Snapper.app/Contents/MacOS/Snapper --update-check     # GitHub Releases API, no permissions
+dist/Snapper.app/Contents/MacOS/Snapper --update-check     # live update feed, no permissions
 ```
 
 Other diagnostics: `--dump-shortcuts`, `--preview-demo N`, `--settings-demo <tab> N`,

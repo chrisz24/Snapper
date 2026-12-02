@@ -83,13 +83,9 @@ public final class SettingsStore: ObservableObject {
 
     // MARK: - Updates
 
-    @Published public var automaticUpdateChecks: Bool = true { didSet { persist(automaticUpdateChecks, .automaticUpdateChecks) } }
     /// Whether pre-releases count as updates. Off, so a published beta never nags a stable install.
+    /// Everything else about updates is stored by Sparkle itself — see `AppUpdater`.
     @Published public var includePrereleaseUpdates: Bool = false { didSet { persist(includePrereleaseUpdates, .includePrereleaseUpdates) } }
-    /// Unix time of the last check GitHub actually answered. 0 means never.
-    @Published public var lastUpdateCheck: Double = 0 { didSet { persist(lastUpdateCheck, .lastUpdateCheck) } }
-    /// The one version "Skip This Version" was pressed on. Later versions are still offered.
-    @Published public var skippedUpdateVersion: String = "" { didSet { persist(skippedUpdateVersion, .skippedUpdateVersion) } }
 
     // MARK: - Init
 
@@ -160,7 +156,7 @@ public final class SettingsStore: ObservableObject {
         case autoCopyOCR, showOCRReview, keepOCRImage
         case quickActionActivation, releaseOnAppSwitch
         case historyEnabled, historyLimit
-        case automaticUpdateChecks, includePrereleaseUpdates, lastUpdateCheck, skippedUpdateVersion
+        case includePrereleaseUpdates
         case lastMarkupTool, lastMarkupShape
     }
 
@@ -240,9 +236,6 @@ public final class SettingsStore: ObservableObject {
         historyEnabled = bool(.historyEnabled, true)
         historyLimit = int(.historyLimit, 50)
 
-        automaticUpdateChecks = bool(.automaticUpdateChecks, true)
         includePrereleaseUpdates = bool(.includePrereleaseUpdates, false)
-        lastUpdateCheck = double(.lastUpdateCheck, 0)
-        skippedUpdateVersion = string(.skippedUpdateVersion, "")
     }
 }

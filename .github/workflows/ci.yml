@@ -26,7 +26,7 @@ jobs:
       - name: build
         run: swift build -c release --product Snapper
 
-      # 211 tests in a plain executable: Command Line Tools ship neither XCTest nor swift-testing,
+      # 148 tests in a plain executable: Command Line Tools ship neither XCTest nor swift-testing,
       # so the suite is its own product with a small built-in harness.
       - name: test
         run: swift run -c debug SnapperTests
@@ -40,7 +40,7 @@ jobs:
       - name: verify the bundle
         run: |
           plutil -lint dist/Snapper.app/Contents/Info.plist
-          codesign --verify --strict --verbose=2 dist/Snapper.app
+          codesign --verify --deep --strict --verbose=2 dist/Snapper.app
 
       # Exercises the real OCR pipeline; needs no permissions and no display.
       - name: text recognition self-test

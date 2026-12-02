@@ -544,15 +544,7 @@ private struct AboutPane: View {
     @ObservedObject var settings: SettingsStore
     @State private var hasScreenRecording = PermissionsChecker.hasScreenRecordingAccess
     @State private var showingUninstall = SettingsDemo.opensUninstallSheet
-    /// The pane's own checker. Separate from the delegate's, which only matters in that a check
-    /// started here and one started from the menu bar are independent — both read and write the
-    /// same stored timestamp and skipped version, so they stay consistent.
-    @StateObject private var updates: UpdateChecker
-
-    init(settings: SettingsStore) {
-        self.settings = settings
-        _updates = StateObject(wrappedValue: UpdateChecker(settings: settings))
-    }
+    @ObservedObject private var updates = AppUpdater.shared
 
     var body: some View {
         Form {
@@ -577,29 +569,23 @@ private struct AboutPane: View {
             }
 
             Section {
-                Toggle("Check for updates automatically", isOn: $settings.automaticUpdateChecks)
-                Toggle("Include pre-releases", isOn: $settings.includePrereleaseUpdates)
-                    .disabled(!settings.automaticUpdateChecks)
+                if updates.isAvailable {
+                    Toggle("Check for updates automatically", isOn: $updates.automaticChecks)
+                    Toggle("Download and install updates automatically", isOn: $updates.automaticInstalls)
+                        .disabled(!updates.automaticChecks)
+                    Toggle("Include pre-releases", isOn: $settings.includePrereleaseUpdates)
 
-                LabeledContent("Last checked") {
-                    HStack(spacing: 10) {
-                        Text(lastCheckedLabel)
-                            .foregroundStyle(.secondary)
-                        if updates.isChecking {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Button("Check Now") { check() }
-                        }
-                    }
-                }
-
-                if !updates.skippedVersion.isEmpty {
-                    LabeledContent("Skipped") {
+                    LabeledContent("Last checked") {
                         HStack(spacing: 10) {
-                            Text(updates.skippedVersion).foregroundStyle(.secondary)
-                            Button("Stop Skipping") { updates.clearSkippedVersion() }
+                            Text(lastCheckedLabel)
+                                .foregroundStyle(.secondary)
+                            Button("Check Now") { updates.checkForUpdates() }
+                                .disabled(!updates.canCheck)
                         }
                     }
+                } else {
+                    Text("This build does not update itself.")
+                        .foregroundStyle(.secondary)
                 }
 
                 LabeledContent("Releases") {
@@ -608,8 +594,8 @@ private struct AboutPane: View {
             } header: {
                 Text("Updates")
             } footer: {
-                Text("Snapper asks GitHub once a day whether a newer release has been published. "
-                     + "Nothing is downloaded or installed without you choosing to.")
+                Text("Snapper checks updates.chrisziko.net once a day. The request carries only the app's name "
+                     + "and version, and every update's signature is verified before it installs.")
                     .foregroundStyle(.secondary)
             }
 
@@ -661,27 +647,9 @@ private struct AboutPane: View {
     }
 
     private var lastCheckedLabel: String {
-        guard let date = updates.lastCheckedAt else { return "Never" }
+        guard let date = updates.lastChecked else { return "Never" }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
         return formatter.localizedString(for: date, relativeTo: Date())
-    }
-
-    /// Reports both outcomes, the same way the menu item does — a button that gives no answer
-    /// leaves you wondering whether it did anything.
-    private func check() {
-        Task {
-            switch await updates.check() {
-            case .updateAvailable(let release):
-                UpdatePresenter.presentAvailable(release, current: updates.currentVersion,
-                                                 trigger: .userRequested) {
-                    updates.skip(release)
-                }
-            case .upToDate:
-                UpdatePresenter.presentUpToDate(current: updates.currentVersion)
-            case .failed(let error):
-                UpdatePresenter.presentFailure(error)
-            }
-        }
     }
 }

@@ -35,14 +35,13 @@ dist/Snapper.app/Contents/MacOS/Snapper --ocr-test      # renders a page, reads 
 dist/Snapper.app/Contents/MacOS/Snapper --preview-test  # preview placement, countdown, key grab/release
 dist/Snapper.app/Contents/MacOS/Snapper --settings-test # settings window, shortcut recorder
 dist/Snapper.app/Contents/MacOS/Snapper --self-test     # full capture pipeline (needs Screen Recording)
-dist/Snapper.app/Contents/MacOS/Snapper --update-check  # live check against the GitHub Releases API
+dist/Snapper.app/Contents/MacOS/Snapper --update-check  # live check of the update feed
 ```
 
 Only `--self-test` needs permissions. Run the binary from **inside the bundle** as shown — that is
 what makes macOS attribute the Screen Recording check to the app rather than to your terminal.
 
-`--update-check` prints the endpoint, the installed version, what it found, and which asset
-"Download" would open. Other diagnostics: `--dump-shortcuts`, `--preview-demo N`,
+`--update-check` prints the feed, the installed version, and what the feed offers. Other diagnostics: `--dump-shortcuts`, `--preview-demo N`,
 `--settings-demo <tab> N`, `--setup-demo N [--blocked]`.
 
 ## Keeping Screen Recording permission across rebuilds
@@ -140,7 +139,7 @@ before pushing the tag and publishing.
 Release notes come from the matching section of [CHANGELOG.md](CHANGELOG.md) if there is one, and
 from the commit log since the previous tag if there is not. A version with a suffix — `0.3.0-beta.1`
 — is published as a pre-release, which is what the updater's "Include pre-releases" setting filters
-on.
+on. `update.json` is what puts the release in front of installed copies; see "How the updater works".
 
 ### Why stapling matters
 
@@ -174,61 +173,35 @@ signs; releases are made locally with `make release`.
 
 ## How the updater works
 
-One unauthenticated `GET` to the public Releases API — no token, no account, nothing about the
-machine beyond what any HTTP request carries.
+[Sparkle 2](https://sparkle-project.org), set up in
+[`AppUpdater.swift`](Sources/SnapperKit/Updates/AppUpdater.swift).
 
-The download it offers is the `.pkg`, falling back to a `.dmg` and then a `.zip` — the `.dmg` entry
-is kept so that releases published before the switch to an installer still resolve to a real
-download instead of the release page.
+```
+make release → GitHub release (pkg, zip, checksums, update.json)
+                 └─ the update host mirrors it → https://updates.chrisziko.net/snapper/appcast.xml → Sparkle
+```
 
-It reads the whole release list rather than GitHub's `/releases/latest`, because "latest" there means
-*most recently published*, not *highest version* — re-publishing an old tag would otherwise look like
-a downgrade to everyone who checked. `UpdateResolver` picks the highest version instead, and
-`AppVersion` does the comparison, because string ordering puts `0.10.0` below `0.9.9` and even a
-numeric string compare mishandles pre-release suffixes.
+`SUFeedURL` and `SUPublicEDKey` in [`Info.plist.in`](Resources/Info.plist.in) name the feed and the key
+that updates must be signed with. `release.sh` signs the zip with the private half, which lives in the
+maintainer's login keychain, and writes `update.json`; only releases carrying that file reach the
+feed. Sparkle also requires an update to be signed by the same Developer ID team as the running copy,
+so neither the server nor GitHub can ship a build of its own. **Losing the private key would strand
+every installed copy**, so it is backed up.
 
-### Installing in place
+Sparkle compares `CFBundleVersion`, the timestamp `make` stamps on each build, not the marketing
+version. A pre-release goes out on the feed's `beta` channel, which **Include pre-releases** opts into.
 
-**Install** downloads the `.pkg` and hands it to macOS's Installer. Snapper cannot do the replacing
-itself: a package installs into `/Applications`, which is owned by `root`, so the privileged step
-belongs to Installer with the user's consent. What the flow removes is the browser trip and the
-manual download, not the password prompt. A release with no `.pkg` attached falls back to opening
-the download in a browser.
+The `.pkg` is for first installs, and for copies older than 0.2.0: those look for a `.pkg` on the GitHub
+releases themselves and install it through macOS's Installer, so keep attaching it.
 
-The part worth reviewing is `UpdateInstaller.verify`. A downloaded installer is arbitrary code that
-will run with administrator rights, so before anything is opened `pkgutil` must report it signed by
-a Developer ID Installer certificate **issued by Apple** (a self-made certificate with the same name
-reads as "untrusted"), the leaf of that chain must belong to **the same team that signed the running
-copy** — read from our own signature via `SecCodeCopySigningInformation` rather than hard-coded, so a
-fork checks against its own team — and `spctl --assess --type install` must accept it as
-`Notarized Developer ID` for that same team. A bare `accepted` is not enough: with Gatekeeper
-switched off, spctl accepts everything. Anything failing those is deleted, folder and all, rather
-than left somewhere it could still be opened by hand.
+A fork needs a feed and key of its own. With either removed from `Info.plist.in` the app builds and
+runs normally and simply does not update itself.
 
-The package waits in a folder only this user can enter while the confirmation is up. Because anything
-running as the user could still replace it there, its SHA-256 is recorded at verification and every
-check runs again immediately before Installer is given it.
-
-Team pinning is the check that carries the weight. Accepting any Developer ID would accept a package
-signed by anyone with an Apple developer account. So a build with no team of its own — ad-hoc, or
-signed with the self-signed `make cert` identity — does not install updates in place at all: Install
-becomes Download and opens the release page. `--update-check` reports which team the running build
-pins to, or that it has none.
-
-The repository the updater queries is set by two constants in
-[`AppInfo.swift`](Sources/SnapperKit/App/AppInfo.swift) — a fork only has to change those.
-
-The automatic checker starts after a five-second launch delay, revisits its daily due date every
-15 minutes, and checks on system wake. Automatic checks honor the preference and skipped version;
-failed requests retry on a later opportunity. In-flight checks are guarded against duplicate work.
+Sparkle's helpers and framework are signed before the app, by
+[`sign-app.sh`](scripts/sign-app.sh). Ad-hoc and `make cert` builds leave the hardened runtime off,
+because its library validation refuses a framework that is not from the app's own team.
 
 ## Tests
-
-Scheduler regressions (periodic checks, wake, cancellation, and overlapping checks):
-
-```bash
-./Tools/check-updates.sh
-```
 
 If Command Line Tools report a missing `SwiftUIMacros` plugin and Xcode is installed, prefix the
 build/test command with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
@@ -238,6 +211,6 @@ build/test command with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Develope
 make test
 ```
 
-211 tests. Command Line Tools ship neither XCTest nor swift-testing, so the suite is an ordinary
+148 tests. Command Line Tools ship neither XCTest nor swift-testing, so the suite is an ordinary
 executable target with a small built-in harness in `Tests/SnapperTests/Harness.swift`. Everything
 under test is public API, so no `@testable` import is needed.
