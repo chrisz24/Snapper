@@ -192,6 +192,7 @@ final class SetupModel: ObservableObject {
             .captureFullScreen: Hotkey(keyCode: 20, modifiers: [.command, .option]),
             .captureRegion: Hotkey(keyCode: 21, modifiers: [.command, .option]),
             .captureWindow: Hotkey(keyCode: 23, modifiers: [.command, .option]),
+            .recordScreen: Hotkey(keyCode: 22, modifiers: [.command, .option]),
         ]
         for (action, hotkey) in alternatives {
             bindings.setHotkey(hotkey, for: action)

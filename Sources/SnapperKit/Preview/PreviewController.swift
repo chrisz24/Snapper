@@ -72,6 +72,8 @@ public final class PreviewController: NSObject, NSMenuDelegate {
         let thumbnailSize = self.thumbnailSize(for: result)
         let model = PreviewModel(image: NSImage(cgImage: result.image, size: result.pointSize))
         model.isTextCapture = result.mode.isForOCR
+        model.duration = result.duration
+        model.canBeMarkedUp = QuickAction.markup.isAvailable(for: result)
         model.showsCountdown = settings.previewDuration > 0
         model.hints = grabsKeys ? hints(for: result) : []
         model.dragURL = result.fileURL
@@ -297,7 +299,7 @@ public final class PreviewController: NSObject, NSMenuDelegate {
         let primary: [QuickAction] = [.copyImage, .ocr, .saveAs, .saveToDefault,
                                       .markup, .openInPreview, .revealInFinder]
         for action in primary {
-            if action.requiresSavedFile && result.isTemporary { continue }
+            guard action.isAvailable(for: result) else { continue }
             menu.addItem(item(for: action, result: result))
         }
 
@@ -312,7 +314,7 @@ public final class PreviewController: NSObject, NSMenuDelegate {
         // Only a shortcut that is actually live is shown beside its item.
         let showsShortcut = bindings.isEnabled(action)
         let menuItem = NSMenuItem(
-            title: action.title,
+            title: action.title(for: result),
             action: #selector(contextMenuItemSelected(_:)),
             keyEquivalent: showsShortcut ? hotkey.keyEquivalentString : ""
         )
@@ -375,7 +377,7 @@ public final class PreviewController: NSObject, NSMenuDelegate {
     /// full list on hover. Naming only three while grabbing eight was the opposite of honest.
     private func hints(for result: CaptureResult) -> [PreviewModel.Hint] {
         let grabbed = QuickAction.allCases.filter { action in
-            bindings.isEnabled(action) && !(action.requiresSavedFile && result.isTemporary)
+            bindings.isEnabled(action) && action.isAvailable(for: result)
         }
 
         var hints: [PreviewModel.Hint] = QuickAction.advertised.compactMap { action in
@@ -392,7 +394,7 @@ public final class PreviewController: NSObject, NSMenuDelegate {
         let others = grabbed.filter { !QuickAction.advertised.contains($0) }
         if !others.isEmpty {
             let list = others
-                .map { "\(bindings.hotkey(for: $0).displayString)  \($0.title)" }
+                .map { "\(bindings.hotkey(for: $0).displayString)  \($0.title(for: result))" }
                 .joined(separator: "\n")
             hints.append(PreviewModel.Hint(shortcut: "+\(others.count)", label: "more",
                                            detail: "Also taken while this preview is up:\n" + list))

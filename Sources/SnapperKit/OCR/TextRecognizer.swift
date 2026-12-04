@@ -92,6 +92,30 @@ public enum TextRecognizer {
         )
     }
 
+    /// Where each word is, line by line, in image pixels counting up from the bottom. Only the places
+    /// matter here, not what the words say, so it takes the quick route and gives up quietly.
+    static func wordBoxes(in image: CGImage) -> [[CGRect]] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        guard (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil else { return [] }
+        let size = CGSize(width: image.width, height: image.height)
+
+        func pixels(_ box: CGRect) -> CGRect {
+            CGRect(x: box.minX * size.width, y: box.minY * size.height,
+                   width: box.width * size.width, height: box.height * size.height)
+        }
+        return (request.results ?? []).map { line in
+            guard let candidate = line.topCandidates(1).first else { return [pixels(line.boundingBox)] }
+            let text = candidate.string
+            var words: [CGRect] = []
+            text.enumerateSubstrings(in: text.startIndex..., options: .byWords) { _, range, _, _ in
+                if let box = try? candidate.boundingBox(for: range)?.boundingBox { words.append(pixels(box)) }
+            }
+            return words.isEmpty ? [pixels(line.boundingBox)] : words
+        }
+    }
+
     /// Languages this machine's Vision build can recognize, for the settings picker.
     public static var supportedLanguages: [String] {
         RecognizeTextRequest().supportedRecognitionLanguages.map(\.minimalIdentifier)

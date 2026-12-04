@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import UniformTypeIdentifiers
 
 /// Executes a quick action against a capture.
 @MainActor
@@ -77,10 +78,11 @@ public final class QuickActionRunner {
 
         let format = settings.imageFormat
         let panel = NSSavePanel()
-        panel.title = "Save Screenshot"
+        panel.title = result.isRecording ? "Save Recording" : "Save Screenshot"
         panel.directoryURL = settings.followMovedSaveDirectory()
         panel.nameFieldStringValue = suggestedName(for: result, format: format)
-        panel.allowedContentTypes = [format.contentType]
+        panel.allowedContentTypes = [result.isRecording
+            ? UTType(filenameExtension: result.fileURL.pathExtension) ?? .movie : format.contentType]
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         panel.level = .modalPanel
@@ -111,7 +113,7 @@ public final class QuickActionRunner {
         let destination = FilenameTemplate.uniqueURL(
             directory: directory,
             basename: (suggestedName(for: result, format: format) as NSString).deletingPathExtension,
-            fileExtension: format.fileExtension
+            fileExtension: result.isRecording ? result.fileURL.pathExtension : format.fileExtension
         )
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -128,7 +130,12 @@ public final class QuickActionRunner {
     }
 
     private func write(_ result: CaptureResult, to destination: URL, format: ImageFormat) throws {
-        if format == CaptureRequest.captureFormat, result.isTemporary {
+        if result.isRecording, !result.isTemporary {
+            // Already saved somewhere, so this is a second copy. Saving over itself changes nothing.
+            guard destination.standardizedFileURL != result.fileURL.standardizedFileURL else { return }
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.copyItem(at: result.fileURL, to: destination)
+        } else if result.isTemporary, result.isRecording || format == CaptureRequest.captureFormat {
             // Same format and the source is scratch — a move preserves the exact bytes and DPI.
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: result.fileURL, to: destination)
@@ -138,11 +145,12 @@ public final class QuickActionRunner {
     }
 
     private func suggestedName(for result: CaptureResult, format: ImageFormat) -> String {
+        let fileExtension = result.isRecording ? result.fileURL.pathExtension : format.fileExtension
         // A scratch capture was already given its templated name when it was taken, while the
         // frontmost app was still known. Re-rendering here would lose {app}, so a capture saved by
         // hand was named differently from the same capture saved automatically.
         if !result.isTemporary || !result.fileURL.lastPathComponent.hasPrefix(CaptureCoordinator.unnamedPrefix) {
-            return result.fileURL.deletingPathExtension().lastPathComponent + "." + format.fileExtension
+            return result.fileURL.deletingPathExtension().lastPathComponent + "." + fileExtension
         }
         let context = FilenameContext(
             date: result.createdAt,
@@ -150,7 +158,9 @@ public final class QuickActionRunner {
             pixelHeight: result.image.height,
             modeName: CaptureCoordinator.modeName(for: result.mode)
         )
-        return FilenameTemplate.render(settings.filenameTemplate, context: context) + "." + format.fileExtension
+        let template = result.isRecording
+            ? FilenameTemplate.forRecording(settings.filenameTemplate) : settings.filenameTemplate
+        return FilenameTemplate.render(template, context: context) + "." + fileExtension
     }
 
     // MARK: - Deleting

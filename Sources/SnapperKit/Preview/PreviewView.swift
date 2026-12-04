@@ -49,9 +49,10 @@ struct PreviewView: View {
             .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
             .overlay(alignment: .topTrailing) { countdown }
             .overlay(alignment: .bottomLeading) { badges }
+            .overlay { playBadge }
             .contentShape(Rectangle())
             .onTapGesture { model.onClick?() }
-            .help("Click to mark up")
+            .help(model.duration == nil ? "Click to mark up" : model.canBeMarkedUp ? "Click to trim" : "Click to open")
             .modifier(DragOutModifier(url: model.dragURL, onStart: { model.onDragStart?() }))
     }
 
@@ -68,7 +69,7 @@ struct PreviewView: View {
             .onTapGesture { model.onClose?() }
             .opacity(model.isHovering ? 1 : 0.8)
             .animation(.easeOut(duration: 0.12), value: model.isHovering)
-            .help("Dismiss this screenshot")
+            .help("Dismiss")
             .offset(x: -6, y: -6)
     }
 
@@ -91,7 +92,30 @@ struct PreviewView: View {
     }
 
     @ViewBuilder
+    private var playBadge: some View {
+        if model.duration != nil {
+            Image(systemName: "play.fill")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(10)
+                .background(.black.opacity(0.5), in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.6), lineWidth: 1))
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
     private var badges: some View {
+        if let duration = model.duration {
+            Text(RecordingGeometry.clockLabel(duration))
+                .font(.system(size: 10, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .padding(5)
+        }
         if model.isTextCapture {
             Image(systemName: "text.viewfinder")
                 .font(.system(size: 9, weight: .bold))

@@ -19,6 +19,13 @@ public enum ClipboardWriter {
         pasteboard.clearContents()
 
         let item = NSPasteboardItem()
+        // A recording goes over as its file. Its picture is only the first frame, and any app that
+        // saw one would paste that instead of the video.
+        if result.isRecording {
+            item.setString(result.fileURL.absoluteString, forType: .fileURL)
+            pasteboard.writeObjects([item])
+            return
+        }
         var wroteImage = false
 
         // PNG first: it is listed ahead of the file URL so apps that scan in order lean towards

@@ -4,13 +4,14 @@ import Carbon.HIToolbox
 
 /// Shortcuts that are live for the whole session.
 public enum GlobalAction: String, CaseIterable, Codable, Sendable {
-    case captureRegion, captureWindow, captureFullScreen, ocrRegion, ocrLastCapture
+    case captureRegion, captureWindow, captureFullScreen, recordScreen, ocrRegion, ocrLastCapture
 
     public var title: String {
         switch self {
         case .captureRegion: "Capture Selection"
         case .captureWindow: "Capture Window"
         case .captureFullScreen: "Capture Screen"
+        case .recordScreen: "Record Screen"
         case .ocrRegion: "Copy Text from Selection"
         case .ocrLastCapture: "Copy Text from Last Capture"
         }
@@ -31,6 +32,7 @@ public enum GlobalAction: String, CaseIterable, Codable, Sendable {
         case .captureRegion:     Hotkey(keyCode: UInt32(kVK_ANSI_4), modifiers: [.command, .shift])
         case .captureWindow:     Hotkey(keyCode: UInt32(kVK_ANSI_5), modifiers: [.command, .shift])
         case .captureFullScreen: Hotkey(keyCode: UInt32(kVK_ANSI_3), modifiers: [.command, .shift])
+        case .recordScreen:      Hotkey(keyCode: UInt32(kVK_ANSI_6), modifiers: [.command, .shift])
         case .ocrRegion:         Hotkey(character: "o", ansiKeyCode: kVK_ANSI_O, modifiers: [.command, .shift],
                                         followingLayout: followingLayout)
         case .ocrLastCapture:    Hotkey(character: "o", ansiKeyCode: kVK_ANSI_O, modifiers: [.command, .option],
@@ -54,6 +56,27 @@ public enum QuickAction: String, CaseIterable, Codable, Sendable {
         case .openInPreview: "Open in Preview"
         case .delete: "Delete"
         case .dismiss: "Dismiss"
+        }
+    }
+
+    /// The title as it reads for this capture.
+    public func title(for result: CaptureResult) -> String {
+        guard result.isRecording else { return title }
+        return switch self {
+        case .markup: "Trim…"
+        case .openInPreview: "Open"
+        default: title
+        }
+    }
+
+    /// Whether the action means anything for this capture: a recording has no text to read, and a
+    /// file still in scratch is nowhere worth revealing.
+    public func isAvailable(for result: CaptureResult) -> Bool {
+        switch self {
+        case .revealInFinder: !result.isTemporary
+        case .ocr: !result.isRecording
+        case .markup: !result.isRecording || result.isMovie
+        default: true
         }
     }
 
@@ -92,11 +115,6 @@ public enum QuickAction: String, CaseIterable, Codable, Sendable {
     /// honest — you can see what has been taken over while it is taken over. Anything else that is
     /// grabbed is summarised beside them rather than left unmentioned.
     public static let advertised: [QuickAction] = [.copyImage, .saveAs, .delete]
-
-    /// Actions that are pointless once the file is already in its final home.
-    public var requiresSavedFile: Bool {
-        self == .revealInFinder
-    }
 }
 
 /// Persists the user's shortcut choices, falling back to the defaults above.

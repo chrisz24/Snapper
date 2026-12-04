@@ -9,6 +9,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private let bindings = HotkeyBindings.shared
 
     private lazy var coordinator = CaptureCoordinator(settings: settings)
+    private lazy var recording = RecordingCoordinator(settings: settings)
+    private lazy var editor = RecordingEditorController(settings: settings)
     private lazy var preview = PreviewController(settings: settings, bindings: bindings)
     private lazy var runner = QuickActionRunner(settings: settings)
     private lazy var ocr = OCRService(settings: settings)
@@ -104,6 +106,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             }
             return
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--recording-demo") {
+            let seconds = CommandLine.arguments.count > i + 1 ? Double(CommandLine.arguments[i + 1]) ?? 60 : 60
+            runDiagnostic { await RecordingSelfTest.demo(seconds: seconds) }
+            return
+        }
+        if CommandLine.arguments.contains("--recording-test") {
+            runDiagnostic { await RecordingSelfTest.run() }
+            return
+        }
         if CommandLine.arguments.contains("--settings-test") {
             runDiagnostic { [settings, bindings] in
                 await SettingsSelfTest.run(settings: settings, bindings: bindings)
@@ -146,6 +157,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
 
         updates.start()
+    }
+
+    /// Quitting mid-recording finishes it first. The file is unreadable until it has been closed.
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard recording.isBusy else { return .terminateNow }
+        Task { @MainActor in
+            await recording.stopAndWait()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
@@ -291,6 +312,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             PermissionsChecker.openScreenRecordingSettings()
         }
 
+        recording.onRecorded = { [weak self] result in
+            guard let self else { return }
+            // Not `lastCapture`: that is for reading text from, and a video has none.
+            self.recordInHistory(result)
+            self.preview.show(result)
+        }
+        recording.onError = coordinator.onError
+        recording.onPermissionNeeded = coordinator.onPermissionNeeded
+        recording.onWillRecord = { [weak self] in self?.preview.dismiss(animated: false) }
+        recording.onStateChange = { [weak self] in self?.updateStatusItem() }
+
+        // A trimmed recording, or a GIF made from one, carries on like any other capture.
+        editor.onEdited = { [weak self] edited, previous in
+            guard let self else { return }
+            self.recordInHistory(edited, replacing: previous)
+            self.preview.show(edited)
+        }
+
         // A quick action fired while the preview is up.
         preview.onAction = { [weak self] action, result in
             self?.runner.run(action, on: result)
@@ -302,6 +341,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         preview.onOpen = { [weak self] result in
             guard let self else { return }
             switch self.settings.previewClickAction {
+            case .markup where !QuickAction.markup.isAvailable(for: result):
+                self.runner.run(.openInPreview, on: result)
             case .markup: self.runner.run(.markup, on: result)
             case .openInPreview: self.runner.run(.openInPreview, on: result)
             }
@@ -312,7 +353,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
         runner.onResultUpdated = { [weak self] result, previous in
             guard let self else { return }
-            self.lastCapture = result
+            if !result.isRecording { self.lastCapture = result }
             self.preview.update(with: result, replacing: previous.fileURL)
             // Replacing the entry the capture had before it moved, rather than adding a second one
             // that points at a scratch file which no longer exists.
@@ -335,7 +376,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             guard let self else { return }
             // The editor takes focus, so the preview's key grab has to end first.
             self.preview.dismiss()
-            self.markup.open(result)
+            if result.isRecording {
+                self.editor.open(result)
+            } else {
+                self.markup.open(result)
+            }
         }
 
         // Closing the editor hands the marked-up capture back, so everything downstream — the
@@ -421,6 +466,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             coordinator.capture(mode: .window)
         case .captureFullScreen:
             coordinator.capture(mode: .fullScreen(displayIndex: 1))
+        case .recordScreen:
+            recording.toggle()
         case .ocrRegion:
             coordinator.capture(mode: .regionForOCR)
         case .ocrLastCapture:
@@ -456,6 +503,31 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         menu.delegate = self
         item.menu = menu
         statusItem = item
+        updateStatusItem()
+    }
+
+    /// While recording, the icon becomes a running clock that stops the recording when clicked.
+    private func updateStatusItem() {
+        guard let statusItem, let button = statusItem.button else { return }
+        let isRecording = recording.isRecording
+        statusItem.length = isRecording ? NSStatusItem.variableLength : NSStatusItem.squareLength
+        button.title = isRecording ? " " + recording.elapsedLabel : ""
+        button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        button.imagePosition = isRecording ? .imageLeading : .imageOnly
+        guard isRecording != (statusItem.menu == nil) else { return }
+
+        button.image = NSImage(systemSymbolName: isRecording ? "stop.circle.fill" : "camera.viewfinder",
+                               accessibilityDescription: isRecording ? "Stop recording" : AppInfo.name)
+        button.image?.isTemplate = true
+        button.toolTip = isRecording ? "Stop recording" : nil
+        button.target = self
+        button.action = #selector(stopRecording)
+        // A status item with a menu opens it whatever the action says.
+        if isRecording { statusItem.menu = nil } else { rebuildStatusMenu() }
+    }
+
+    @objc private func stopRecording() {
+        recording.stop()
     }
 
     private func buildMenu() -> NSMenu {
@@ -529,7 +601,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 )
                 item.target = self
                 item.representedObject = entry.id.uuidString
-                item.badge = NSMenuItemBadge(string: entry.dimensionsLabel)
+                item.badge = NSMenuItemBadge(string: entry.detailLabel)
                 if let thumbnail = history.thumbnailImage(for: entry) {
                     thumbnail.size = NSSize(width: 32, height: 32 * thumbnail.size.height / max(1, thumbnail.size.width))
                     item.image = thumbnail
@@ -557,7 +629,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             history.remove(entry)
             return
         }
-        lastCapture = result
+        if !result.isRecording { lastCapture = result }
         preview.show(result)
     }
 
@@ -604,6 +676,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     /// Rebuilt so the badges show the shortcuts that are actually bound now.
     private func rebuildStatusMenu() {
+        // Left off while recording, when a click stops it; put back, freshly built, afterwards.
+        guard !recording.isRecording else { return }
         let menu = buildMenu()
         menu.delegate = self
         statusItem?.menu = menu

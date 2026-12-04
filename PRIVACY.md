@@ -1,11 +1,11 @@
 # Snapper privacy policy
 
-**Effective:** 2 December 2026 · **Version:** 1.0
+**Effective:** 3 December 2026 · **Version:** 1.1
 
 Snapper is a macOS menu bar app made by Chris Zikopoulos. Questions:
 [open an issue](https://github.com/chrisz24/Snapper/issues).
 
-- **Your screenshots stay on your Mac.** Captures, the text read from them, and the capture history
+- **Your screenshots and recordings stay on your Mac.** Captures, the sound in them, the text read from them, and the capture history
   are never sent anywhere. Text recognition runs on your Mac.
 - **No accounts, analytics, ads, crash reporting or tracking.**
 - **One thing uses the network: updates.** About once a day Snapper downloads a short list of
@@ -27,7 +27,9 @@ Snapper is a macOS menu bar app made by Chris Zikopoulos. Questions:
 
 ## Permissions
 
-- **Screen Recording**: needed to capture the screen. Asked for on first launch.
+- **Screen Recording**: needed to capture the screen, and to record the sound your
+  Mac is playing if you turn that on. Asked for on first launch.
+- **Microphone**: only if you choose one for a recording, and used only while recording.
 - **Desktop, Documents and Downloads**: asked for by macOS only if you save captures there.
 - **Open at login**: optional, off unless you turn it on.
 

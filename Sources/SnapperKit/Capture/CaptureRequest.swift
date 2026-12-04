@@ -10,11 +10,13 @@ public enum CaptureMode: Equatable, Sendable {
     case fullScreen(displayIndex: Int)
     /// Same selection UI as `.region`, but the result is destined for text recognition.
     case regionForOCR
+    /// A finished screen recording. Never asked of `screencapture`: `RecordingCoordinator` makes these.
+    case recording
 
     public var isInteractive: Bool {
         switch self {
         case .region, .window, .regionForOCR: true
-        case .fullScreen: false
+        case .fullScreen, .recording: false
         }
     }
 
@@ -67,12 +69,15 @@ public struct CaptureRequest: Equatable, Sendable {
 
 public struct CaptureResult: Sendable {
     public var fileURL: URL
+    /// The capture, or for a recording its first frame.
     public var image: CGImage
     public var scale: CGFloat
     public var mode: CaptureMode
     public var createdAt: Date
     /// True while the file still lives in scratch rather than the user's save folder.
     public var isTemporary: Bool
+    /// How long a recording lasts. Nil for a screenshot.
+    public var duration: TimeInterval?
 
     public init(
         fileURL: URL,
@@ -80,7 +85,8 @@ public struct CaptureResult: Sendable {
         scale: CGFloat,
         mode: CaptureMode,
         createdAt: Date = Date(),
-        isTemporary: Bool
+        isTemporary: Bool,
+        duration: TimeInterval? = nil
     ) {
         self.fileURL = fileURL
         self.image = image
@@ -88,6 +94,13 @@ public struct CaptureResult: Sendable {
         self.mode = mode
         self.createdAt = createdAt
         self.isTemporary = isTemporary
+        self.duration = duration
+    }
+
+    public var isRecording: Bool { mode == .recording }
+    /// A movie, which can be trimmed. A recording made as a GIF cannot.
+    public var isMovie: Bool {
+        isRecording && fileURL.pathExtension.lowercased() != RecordingFormat.gif.fileExtension
     }
 
     public var pixelSize: CGSize {

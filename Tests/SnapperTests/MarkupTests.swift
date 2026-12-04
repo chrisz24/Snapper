@@ -599,5 +599,432 @@ enum MarkupTests {
                 }
             }
         }
+
+        editing()
+        styles()
+        canvas()
+    }
+
+    private static func editing() {
+        Harness.suite("Markup — selecting and changing annotations") {
+            guard let base = makeWhiteImage(width: 400, height: 300) else { return }
+            func model(_ tool: MarkupTool) -> MarkupModel {
+                MainActor.assumeIsolated {
+                    let m = MarkupModel(base: base, scale: 1)
+                    m.tool = tool
+                    return m
+                }
+            }
+            @MainActor func drag(_ m: MarkupModel, _ a: CGPoint, _ b: CGPoint, _ modifiers: MarkupModifiers = []) {
+                m.beginDrag(at: a, tolerance: 6, modifiers: modifiers)
+                m.continueDrag(to: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), modifiers: modifiers)
+                m.continueDrag(to: b, modifiers: modifiers)
+                m.endDrag()
+            }
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+
+            Harness.test("an annotation is moved by dragging it, as one undo step") {
+                MainActor.assumeIsolated {
+                    let m = model(.rectangle)
+                    drag(m, p(50, 50), p(150, 120))
+                    m.tool = .select
+                    drag(m, p(50, 80), p(90, 100))
+                    Harness.expectEqual(m.elements.first?.rect, CGRect(x: 90, y: 70, width: 100, height: 70))
+                    m.undo()
+                    Harness.expectEqual(m.elements.first?.rect, CGRect(x: 50, y: 50, width: 100, height: 70))
+                }
+            }
+
+            Harness.test("a corner handle resizes, and the opposite corner stays put") {
+                MainActor.assumeIsolated {
+                    let m = model(.rectangle)
+                    drag(m, p(50, 50), p(150, 120))
+                    m.tool = .select
+                    m.click(at: p(50, 80), tolerance: 6)
+                    Harness.expect(m.selected != nil, "nothing selected")
+                    drag(m, p(150, 120), p(200, 200))
+                    Harness.expectEqual(m.elements.first?.rect, CGRect(x: 50, y: 50, width: 150, height: 150))
+                }
+            }
+
+            Harness.test("⌥-drag leaves the original and moves a copy") {
+                MainActor.assumeIsolated {
+                    let m = model(.filledRectangle)
+                    drag(m, p(50, 50), p(100, 100))
+                    m.tool = .select
+                    drag(m, p(75, 75), p(175, 75), .option)
+                    Harness.expectEqual(m.elements.map(\.rect.minX), [50, 150])
+                    Harness.expect(m.elements[0].id != m.elements[1].id, "the copy shares its original's identity")
+                }
+            }
+
+            Harness.test("⌘ picks things up without leaving the drawing tool") {
+                MainActor.assumeIsolated {
+                    let m = model(.arrow)
+                    drag(m, p(50, 50), p(150, 50))
+                    m.click(at: p(100, 50), tolerance: 6, modifiers: .command)
+                    Harness.expect(m.selected != nil)
+                    Harness.expectEqual(m.tool, .arrow)
+                    Harness.expect(m.anchor == nil, "it also started an arrow")
+                }
+            }
+
+            Harness.test("restyling a selection leaves the next annotation alone") {
+                MainActor.assumeIsolated {
+                    let m = model(.rectangle)
+                    drag(m, p(50, 50), p(150, 120))
+                    m.select(m.elements[0].id)
+                    m.setColor(.blue)
+                    m.setColor(.green)
+                    Harness.expectEqual(m.elements[0].color, .green)
+                    Harness.expectEqual(m.color, .red)
+                    m.undo()
+                    Harness.expectEqual(m.elements.first?.color, .red, "trying two colours took two undos")
+                }
+            }
+
+            Harness.test("keys pick tools, sizes and delete — but not while typing") {
+                MainActor.assumeIsolated {
+                    let m = model(.arrow)
+                    for tool in MarkupTool.palette {
+                        _ = m.handleKey(String(tool.key ?? "?"), keyCode: 0, modifiers: [])
+                        Harness.expectEqual(m.tool, tool)
+                    }
+                    let keys = MarkupTool.palette.compactMap(\.key)
+                    Harness.expectEqual(Set(keys).count, MarkupTool.palette.count, "two tools share a key")
+                    Harness.expect(!keys.contains("g"), "G opens the background panel")
+
+                    m.tool = .rectangle
+                    _ = m.handleKey("3", keyCode: 20, modifiers: [])
+                    Harness.expectEqual(m.lineWidth, MarkupStyle.sizes[2])
+                    drag(m, p(50, 50), p(150, 120))
+                    m.select(m.elements[0].id)
+                    Harness.expect(m.handleKey("", keyCode: 51, modifiers: []))
+                    Harness.expect(m.elements.isEmpty)
+                    Harness.expect(!m.handleKey("", keyCode: 51, modifiers: []), "⌫ with nothing selected")
+
+                    m.tool = .text
+                    m.click(at: p(50, 100), tolerance: 6)
+                    Harness.expect(!m.handleKey("r", keyCode: 15, modifiers: []), "a letter being typed changed the tool")
+                    Harness.expectEqual(m.tool, .text)
+                    Harness.expect(m.handleKey("", keyCode: 53, modifiers: []), "Esc should finish the text, not close")
+                    Harness.expect(m.pendingTextOrigin == nil)
+                    Harness.expect(!m.handleKey("", keyCode: 53, modifiers: []), "Esc should now close the editor")
+                }
+            }
+
+            Harness.test("text can be edited again in place, and emptied to remove it") {
+                MainActor.assumeIsolated {
+                    let m = model(.text)
+                    m.beginText(at: p(50, 100))
+                    m.pendingText = "Frist"
+                    m.commitPendingText()
+                    m.editText(m.elements[0])
+                    m.pendingText = "First"
+                    Harness.expectEqual(m.elements.count, 1)
+                    m.commitPendingText()
+                    Harness.expectEqual(m.elements.map(\.text), ["First"])
+                    m.undo()
+                    Harness.expectEqual(m.elements.map(\.text), ["Frist"])
+                    m.editText(m.elements[0])
+                    m.pendingText = ""
+                    m.commitPendingText()
+                    Harness.expect(m.elements.isEmpty)
+                }
+            }
+
+            Harness.test("a curved arrow keeps its bend when an end moves") {
+                var style = MarkupStyle()
+                style.arrow = .curved
+                let arrow = MarkupElement(tool: .arrow, points: [p(0, 0), p(50, 30), p(100, 0)],
+                                          color: .red, lineWidth: 4, style: style)
+                let longer = arrow.resized(.end, to: p(200, 0), constrain: false)
+                Harness.expectEqual(longer.points, [p(0, 0), p(100, 60), p(200, 0)])
+            }
+
+            Harness.test("Shift squares boxes and straightens lines") {
+                MainActor.assumeIsolated {
+                    let m = model(.rectangle)
+                    drag(m, p(50, 50), p(150, 80), .shift)
+                    Harness.expectEqual(m.elements[0].rect.size, CGSize(width: 100, height: 100))
+                    m.tool = .line
+                    drag(m, p(50, 50), p(150, 58), .shift)
+                    Harness.expect(abs((m.elements[1].points.last?.y ?? 0) - 50) < 0.001)
+                }
+            }
+
+            Harness.test("a crop is adjusted by its edges and moved by its middle") {
+                MainActor.assumeIsolated {
+                    let m = model(.crop)
+                    drag(m, p(100, 100), p(200, 200))
+                    drag(m, p(200, 150), p(250, 150))
+                    Harness.expectEqual(m.cropRect, CGRect(x: 100, y: 100, width: 150, height: 100))
+                    drag(m, p(150, 150), p(900, 150))
+                    Harness.expectEqual(m.cropRect, CGRect(x: 250, y: 100, width: 150, height: 100), "left the image")
+                    m.setCropRatio(.square)
+                    Harness.expectEqual(m.cropRect?.size, CGSize(width: 100, height: 100))
+                    m.setCrop(nil)
+                    drag(m, p(300, 50), p(900, 100))
+                    Harness.expectEqual(m.cropRect, CGRect(x: 300, y: 50, width: 100, height: 100),
+                                        "a held shape should stop at the edge, still that shape")
+                }
+            }
+        }
+    }
+
+    private static func styles() {
+        Harness.suite("Markup — styles") {
+            guard let white = makeWhiteImage(width: 200, height: 200) else { return }
+            func render(_ elements: [MarkupElement], on image: CGImage? = nil) -> CGImage? {
+                MarkupRenderer.render(base: image ?? white, elements: elements, inProgress: nil,
+                                      cropRect: nil, pixelated: nil)
+            }
+            func isWhite(_ image: CGImage?, _ x: Int, _ y: Int) -> Bool {
+                guard let image, let (r, g, b) = pixel(image, x: x, y: y) else { return false }
+                return r > 240 && g > 240 && b > 240
+            }
+
+            Harness.test("every arrow style draws from its tail to its head") {
+                for arrow in MarkupStyle.Arrow.allCases {
+                    var style = MarkupStyle()
+                    style.arrow = arrow
+                    let bend = CGPoint(x: 100, y: 100)
+                    let output = render([MarkupElement(
+                        tool: .arrow,
+                        points: [CGPoint(x: 20, y: 100)] + (arrow == .curved ? [bend] : []) + [CGPoint(x: 180, y: 100)],
+                        color: .red, lineWidth: 8, style: style)])
+                    for x in [26, 100, 174] {
+                        Harness.expect(!isWhite(output, x, 100), "\(arrow.rawValue): nothing at x=\(x)")
+                    }
+                    // Only the double-headed one is wide at the tail.
+                    Harness.expectEqual(!isWhite(output, 44, 109), arrow == .double, "\(arrow.rawValue) tail")
+                }
+            }
+
+            Harness.test("a spotlight darkens everything but itself, overlaps included") {
+                let output = render([
+                    MarkupElement(tool: .spotlight, points: [CGPoint(x: 40, y: 40), CGPoint(x: 120, y: 120)],
+                                  color: .red, lineWidth: 4),
+                    MarkupElement(tool: .spotlight, points: [CGPoint(x: 80, y: 80), CGPoint(x: 160, y: 160)],
+                                  color: .red, lineWidth: 4),
+                ])
+                Harness.expect(!isWhite(output, 10, 10), "outside is not dimmed")
+                for (x, y) in [(60, 140), (100, 100), (140, 60)] {
+                    Harness.expect(isWhite(output, x, y), "dimmed at (\(x), \(y))")
+                }
+            }
+
+            Harness.test("every redaction style hides what is under it") {
+                guard let noise = makeNoiseImage(width: 200, height: 200) else { return }
+                for redaction in MarkupStyle.Redaction.allCases {
+                    MainActor.assumeIsolated {
+                        let m = MarkupModel(base: noise, scale: 1)
+                        m.tool = .redact
+                        m.style.redaction = redaction
+                        m.handleClick(at: CGPoint(x: 0, y: 0))
+                        m.handleClick(at: CGPoint(x: 200, y: 200))
+                        guard let output = m.flattened() else {
+                            Harness.expect(false, "nothing rendered")
+                            return
+                        }
+                        var survivors = 0
+                        for x in stride(from: 1, to: 200, by: 9) {
+                            for y in stride(from: 1, to: 200, by: 9) {
+                                guard let after = pixel(output, x: x, y: y), let before = pixel(noise, x: x, y: y) else { continue }
+                                if after == before { survivors += 1 }
+                            }
+                        }
+                        Harness.expect(survivors <= 1, "\(redaction.rawValue): \(survivors) pixels survived")
+                    }
+                }
+            }
+
+            Harness.test("a redaction covers an added picture too") {
+                guard let noise = makeNoiseImage(width: 100, height: 100) else { return }
+                MainActor.assumeIsolated {
+                    let m = MarkupModel(base: white, scale: 1)
+                    m.insert(noise, .onTop)
+                    m.tool = .redact
+                    m.handleClick(at: CGPoint(x: 0, y: 0))
+                    m.handleClick(at: CGPoint(x: 200, y: 200))
+                    guard let output = m.flattened(), let before = pixel(noise, x: 50, y: 50),
+                          let after = pixel(output, x: 100, y: 100) else { return }
+                    Harness.expect(after != before, "the picture shows through")
+                    Harness.expect(after != (255, 255, 255), "the picture vanished instead of being pixelated")
+                }
+            }
+
+            Harness.test("counters number themselves, from wherever they are told to") {
+                MainActor.assumeIsolated {
+                    let m = MarkupModel(base: white, scale: 1)
+                    m.tool = .counter
+                    for x in [40, 100, 160] { m.click(at: CGPoint(x: x, y: 100), tolerance: 4) }
+                    Harness.expectEqual(m.elements.count, 3)
+                    let before = m.flattened().flatMap { pixel($0, x: 100, y: 100) }
+                    m.setCounterStart(0)
+                    Harness.expectEqual(m.counterStart, 0)
+                    m.undo()
+                    Harness.expectEqual(m.counterStart, 1)
+                    Harness.expect(before != nil)
+                }
+            }
+
+            Harness.test("the highlighter takes in whole words, as tall as their line") {
+                let lines = [
+                    [CGRect(x: 10, y: 100, width: 40, height: 20), CGRect(x: 60, y: 102, width: 50, height: 16)],
+                    [CGRect(x: 10, y: 60, width: 80, height: 20)],
+                ]
+                let hit = MarkupGeometry.highlight(from: CGPoint(x: 30, y: 110), to: CGPoint(x: 70, y: 140), lines: lines)
+                Harness.expect((hit?.minX ?? 99) < 10 && (hit?.maxX ?? 0) > 110, "words were cut: \(String(describing: hit))")
+                Harness.expect((hit?.minY ?? 0) > 80, "spilled onto the next line")
+                Harness.expect(MarkupGeometry.highlight(from: CGPoint(x: 30, y: 200), to: CGPoint(x: 70, y: 110),
+                                                        lines: lines) == nil, "started on no line at all")
+            }
+
+            Harness.test("preferences survive a round trip, and rubbish falls back to the defaults") {
+                var preferences = MarkupPreferences()
+                preferences.style.arrow = .curved
+                preferences.background.fill = .image(path: "/tmp/a.png")
+                preferences.presets = [.init(name: "Docs", background: MarkupBackground())]
+                Harness.expectEqual(MarkupPreferences(data: preferences.data), preferences)
+                Harness.expectEqual(MarkupPreferences(data: Data("x".utf8)).size, MarkupPreferences().size)
+            }
+        }
+    }
+
+    private static func canvas() {
+        Harness.suite("Markup — canvas and background") {
+            guard let split = makeSplitImage(width: 200, height: 120) else { return }
+            func isRed(_ image: CGImage?, _ x: Int, _ y: Int) -> Bool {
+                guard let image, let (r, _, b) = pixel(image, x: x, y: y) else { return false }
+                return r > 200 && b < 60
+            }
+
+            Harness.test("turning right puts the top on the right, annotations with it") {
+                MainActor.assumeIsolated {
+                    let m = MarkupModel(base: split, scale: 1)
+                    m.commit(MarkupElement(tool: .filledRectangle, points: [CGPoint(x: 0, y: 100), CGPoint(x: 20, y: 120)],
+                                           color: .black, lineWidth: 1))
+                    m.turn(.right)
+                    let output = m.flattened()
+                    Harness.expectEqual(output?.width, 120)
+                    Harness.expectEqual(output?.height, 200)
+                    Harness.expect(isRed(output, 110, 100) && !isRed(output, 10, 100), "the wrong way round")
+                    // Drawn over the top left corner, which is now the top right.
+                    Harness.expect(output.flatMap { pixel($0, x: 110, y: 10) }.map { $0.0 < 40 } ?? false, "left behind")
+                    m.undo()
+                    Harness.expectEqual(m.imageSize, CGSize(width: 200, height: 120))
+                    m.turn(.right); m.turn(.left)
+                    Harness.expectEqual(m.elements.first?.rect, CGRect(x: 0, y: 100, width: 20, height: 20))
+                }
+            }
+
+            Harness.test("flipping and resizing") {
+                MainActor.assumeIsolated {
+                    let m = MarkupModel(base: split, scale: 1)
+                    m.turn(.flipVertical)
+                    Harness.expect(isRed(m.flattened(), 100, 110))
+                    m.resize(toWidth: 100)
+                    Harness.expectEqual(m.flattened()?.width, 100)
+                    Harness.expectEqual(m.flattened()?.height, 60)
+                    Harness.expect(m.hasEdits, "a resize on its own must be kept")
+                }
+            }
+
+            Harness.test("a picture added beside another makes room for itself") {
+                guard let white = makeWhiteImage(width: 50, height: 200) else { return }
+                MainActor.assumeIsolated {
+                    for (placement, width, height) in [
+                        (MarkupModel.Placement.left, 250, 200), (.right, 250, 200), (.above, 200, 320), (.below, 200, 320),
+                    ] {
+                        let m = MarkupModel(base: split, scale: 1)
+                        m.insert(white, placement)
+                        let output = m.flattened()
+                        Harness.expectEqual(output?.width, width)
+                        Harness.expectEqual(output?.height, height)
+                        let spot = switch placement {
+                        case .left: (25, 100)
+                        case .right: (225, 100)
+                        case .above: (25, 100)
+                        default: (25, 220)
+                        }
+                        Harness.expect(output.flatMap { pixel($0, x: spot.0, y: spot.1) }.map { $0 == (255, 255, 255) } ?? false,
+                                       "not where it was put: \(placement)")
+                        m.undo()
+                        Harness.expectEqual(m.imageSize, CGSize(width: 200, height: 120))
+                        Harness.expect(!m.hasEdits)
+                    }
+                }
+            }
+
+            Harness.test("a background adds padding, holds its shape and is undone in one step") {
+                MainActor.assumeIsolated {
+                    let m = MarkupModel(base: split, scale: 2)
+                    var background = MarkupBackground()
+                    background.fill = .solid(.white)
+                    background.padding = 10
+                    background.shadow = 0
+                    m.setBackground(background)
+                    let output = m.flattened()
+                    Harness.expectEqual(output?.width, 240, "padding is in points, so it doubles at 2×")
+                    Harness.expectEqual(output?.height, 160)
+                    Harness.expect(isRed(output, 120, 40) && !isRed(output, 120, 10))
+                    // The screenshot's corner is rounded off, so the background shows there.
+                    Harness.expect(!isRed(output, 21, 21), "the corner is square")
+                    background.ratio = .square
+                    m.setBackground(background)
+                    Harness.expectEqual(m.flattened()?.height, 240)
+                    m.undo()
+                    Harness.expect(m.background == nil)
+                }
+            }
+
+            Harness.test("a background's shadow does not fill in a window's transparent margin") {
+                guard let window = makeNoiseImage(width: 100, height: 100, transparentColumns: 50) else { return }
+                var background = MarkupBackground()
+                background.fill = .solid(.white)
+                background.padding = 0
+                background.cornerRadius = 0
+                background.shadow = 0.2
+                guard let output = background.compose(window, scale: 1), let (r, _, _) = pixel(output, x: 5, y: 50),
+                      let (near, _, _) = pixel(output, x: 48, y: 50) else { return }
+                Harness.expect(r > 250, "the empty margin was shaded: \(r)")
+                Harness.expect(near < 250, "there is no shadow at all")
+            }
+
+            Harness.test("auto-balance evens out the margins") {
+                guard let context = CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+                context.setFillColor(CGColor(gray: 1, alpha: 1))
+                context.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
+                context.setFillColor(CGColor(gray: 0, alpha: 1))
+                context.fill(CGRect(x: 10, y: 30, width: 50, height: 40))
+                guard let image = context.makeImage() else { return }
+                MainActor.assumeIsolated {
+                    let m = MarkupModel(base: image, scale: 1)
+                    Harness.expect(m.autoBalance())
+                    Harness.expectEqual(m.cropRect, CGRect(x: 0, y: 20, width: 70, height: 60))
+                    Harness.expect(!m.autoBalance(), "already even")
+                }
+            }
+
+            Harness.test("a point maps to the screen and back, zoomed, cropped and on a background") {
+                MainActor.assumeIsolated {
+                    let m = MarkupModel(base: split, scale: 1)
+                    m.viewSize = CGSize(width: 500, height: 400)
+                    m.setCrop(CGRect(x: 20, y: 10, width: 100, height: 60))
+                    m.setBackground(MarkupBackground())
+                    let pointer = CGPoint(x: 260, y: 190)
+                    let under = m.mapping(in: m.viewSize).imagePoint(pointer)
+                    m.setZoom(3, around: pointer)
+                    let mapping = m.mapping(in: m.viewSize)
+                    let after = mapping.imagePoint(pointer)
+                    Harness.expect(hypot(after.x - under.x, after.y - under.y) < 0.01, "zooming moved what was under the pointer")
+                    let back = mapping.viewPoint(mapping.imagePoint(CGPoint(x: 33, y: 44)))
+                    Harness.expect(hypot(back.x - 33, back.y - 44) < 0.01)
+                }
+            }
+        }
     }
 }

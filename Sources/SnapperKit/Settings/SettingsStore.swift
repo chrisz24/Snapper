@@ -45,6 +45,20 @@ public final class SettingsStore: ObservableObject {
     @Published public var captureDelay: Int = 0 { didSet { persist(captureDelay, .captureDelay) } }
     @Published public var autoCopyToClipboard: Bool = false { didSet { persist(autoCopyToClipboard, .autoCopyToClipboard) } }
 
+    // MARK: - Recording
+
+    @Published public var recordingFormat: RecordingFormat = .mp4 { didSet { persist(recordingFormat.rawValue, .recordingFormat) } }
+    @Published public var recordingFramesPerSecond: Int = 30 { didSet { persist(recordingFramesPerSecond, .recordingFramesPerSecond) } }
+    @Published public var recordingFullResolution: Bool = true { didSet { persist(recordingFullResolution, .recordingFullResolution) } }
+    @Published public var recordingShowsPointer: Bool = true { didSet { persist(recordingShowsPointer, .recordingShowsPointer) } }
+    @Published public var recordingHighlightsClicks: Bool = false { didSet { persist(recordingHighlightsClicks, .recordingHighlightsClicks) } }
+    /// Seconds between pressing Record and recording.
+    @Published public var recordingCountdown: Int = 3 { didSet { persist(recordingCountdown, .recordingCountdown) } }
+    /// Sound is off until asked for: a recording that turns out to have caught a call is worse than
+    /// one that turns out to be silent.
+    @Published public var recordingSystemAudio: Bool = false { didSet { persist(recordingSystemAudio, .recordingSystemAudio) } }
+    @Published public var recordingMicrophoneID: String? { didSet { persistOrRemove(recordingMicrophoneID, .recordingMicrophoneID) } }
+
     // MARK: - OCR
 
     @Published public var lineBreakMode: LineBreakMode = .smartParagraphs { didSet { persist(lineBreakMode.rawValue, .lineBreakMode) } }
@@ -78,6 +92,8 @@ public final class SettingsStore: ObservableObject {
     /// The shape the Place tool stands in for. Kept apart from `lastMarkupTool`: leaving markup with
     /// Place selected must reopen on Place, and Place still has to know which shape it draws.
     @Published public var lastMarkupShape: String = MarkupTool.arrow.rawValue { didSet { persist(lastMarkupShape, .lastMarkupShape) } }
+    /// Colour, size, styles and backgrounds markup was last using, encoded by `MarkupPreferences`.
+    @Published public var markupPreferences: Data? { didSet { persistOrRemove(markupPreferences, .markupPreferences) } }
     @Published public var historyEnabled: Bool = true { didSet { persist(historyEnabled, .historyEnabled) } }
     @Published public var historyLimit: Int = 50 { didSet { persist(historyLimit, .historyLimit) } }
 
@@ -151,13 +167,15 @@ public final class SettingsStore: ObservableObject {
         case hasCompletedSetup
         case saveDirectoryPath, autoSaveToDisk, filenameTemplate, imageFormat, includeCursor
         case includeWindowShadow, captureDelay, autoCopyToClipboard
+        case recordingFormat, recordingFramesPerSecond, recordingFullResolution, recordingShowsPointer
+        case recordingHighlightsClicks, recordingCountdown, recordingSystemAudio, recordingMicrophoneID
         case lineBreakMode, dehyphenate, collapseWhitespace, recognitionLevel, automaticLanguageDetection
         case recognitionLanguages, usesLanguageCorrection, customWords, enhanceSmallSelections
         case autoCopyOCR, showOCRReview, keepOCRImage
         case quickActionActivation, releaseOnAppSwitch
         case historyEnabled, historyLimit
         case includePrereleaseUpdates
-        case lastMarkupTool, lastMarkupShape
+        case lastMarkupTool, lastMarkupShape, markupPreferences
     }
 
     /// Drops every later write. Used once the uninstaller has cleared the stored settings, so
@@ -215,6 +233,16 @@ public final class SettingsStore: ObservableObject {
         captureDelay = int(.captureDelay, 0)
         autoCopyToClipboard = bool(.autoCopyToClipboard, false)
 
+        recordingFormat = RecordingFormat(rawValue: string(.recordingFormat, "")) ?? .mp4
+        let rate = int(.recordingFramesPerSecond, 30)
+        recordingFramesPerSecond = [15, 30, 60].contains(rate) ? rate : 30
+        recordingFullResolution = bool(.recordingFullResolution, true)
+        recordingShowsPointer = bool(.recordingShowsPointer, true)
+        recordingHighlightsClicks = bool(.recordingHighlightsClicks, false)
+        recordingCountdown = max(0, int(.recordingCountdown, 3))
+        recordingSystemAudio = bool(.recordingSystemAudio, false)
+        recordingMicrophoneID = defaults.string(forKey: Key.recordingMicrophoneID.rawValue)
+
         lineBreakMode = LineBreakMode(rawValue: string(.lineBreakMode, "")) ?? .smartParagraphs
         dehyphenate = bool(.dehyphenate, true)
         collapseWhitespace = bool(.collapseWhitespace, true)
@@ -233,6 +261,7 @@ public final class SettingsStore: ObservableObject {
 
         lastMarkupTool = string(.lastMarkupTool, MarkupTool.arrow.rawValue)
         lastMarkupShape = string(.lastMarkupShape, MarkupTool.arrow.rawValue)
+        markupPreferences = defaults.data(forKey: Key.markupPreferences.rawValue)
         historyEnabled = bool(.historyEnabled, true)
         historyLimit = int(.historyLimit, 50)
 
