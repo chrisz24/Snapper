@@ -11,16 +11,16 @@
   "channels": {
     "mac_direct": {
       "enabled": true,
-      "version": "0.2.0",
-      "released": "2026-12-02",
+      "version": "0.3.0",
+      "released": "2026-12-04",
       "download_url": "https://github.com/chrisz24/Snapper/releases/latest",
       "notarized": true,
-      "build": "202612021747"
+      "build": "202612040614"
     },
     "github": {
       "enabled": true,
-      "version": "0.2.0",
-      "released": "2026-12-02",
+      "version": "0.3.0",
+      "released": "2026-12-04",
       "visibility": "public"
     }
   },
@@ -44,6 +44,6 @@
   "release": {
     "script": "scripts/release.sh",
     "command": "SNAPPER_NOTARY_PROFILE=<profile> UPDATE_HOST=<ssh host> make release",
-    "last_tag": "v0.2.0"
+    "last_tag": "v0.3.0"
   }
 }
