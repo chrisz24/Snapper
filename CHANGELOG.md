@@ -8,6 +8,7 @@ publishing and uses it as the release notes, so what is written here is what peo
 - **Screen recording.** ⇧⌘6 records an area, a window or the whole screen, as a video or a GIF. Add your
   Mac's sound or a microphone, show the pointer and highlight clicks, and pause, restart or throw it
   away while it runs. Snapper's own controls are never in the picture.
+- **New permission: microphone.** macOS asks only if you choose to record one. Recordings stay on your Mac.
 - **Trim a recording** by clicking its preview: cut the ends, remove the sound, or make a GIF of part of it.
 - **Annotations can be changed after you draw them.** Select one, or ⌘-click it with any tool, to move,
   resize, recolor, duplicate, reorder or delete it. Double-click text to edit it.
