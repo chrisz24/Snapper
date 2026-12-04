@@ -10,6 +10,9 @@ final class PreviewModel: ObservableObject {
     @Published var showsCountdown: Bool = true
     @Published var isHovering: Bool = false
     @Published var isTextCapture: Bool = false
+    /// Set for a recording.
+    @Published var duration: TimeInterval?
+    @Published var canBeMarkedUp = true
     @Published var hints: [Hint] = []
     @Published var dragURL: URL?
 

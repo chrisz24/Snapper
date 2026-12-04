@@ -1,11 +1,14 @@
 import AppKit
 import SwiftUI
+import ImageIO
+import UniformTypeIdentifiers
 
 /// Hosts the markup editor.
 @MainActor
 public final class MarkupWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private let settings: SettingsStore
+    private var monitor: Any?
 
     /// The edited image was saved somewhere; callers update their copy of the capture.
     public var onSaved: ((URL) -> Void)?
@@ -49,16 +52,29 @@ public final class MarkupWindowController: NSObject, NSWindowDelegate {
         // session reopening on Place already knows what Place draws.
         model.lastShape = MarkupTool(rawValue: settings.lastMarkupShape)
             .flatMap { MarkupTool.placeableShapes.contains($0) ? $0 : nil } ?? .arrow
-        model.tool = MarkupTool(rawValue: settings.lastMarkupTool) ?? .arrow
+        model.preferences = MarkupPreferences(data: settings.markupPreferences)
+        model.tool = MarkupTool(rawValue: settings.lastMarkupTool)
+            .flatMap { MarkupTool.palette.contains($0) ? $0 : nil } ?? .arrow
         session = (model, result)
         let view = MarkupView(
             model: model,
-            onCopy: { [weak self] image in
-                self?.copy(image, scale: result.scale)
+            onCopy: { [weak self] image, keepOpen in
+                self?.copy(image, scale: result.scale, keepOpen: keepOpen)
             },
             onSave: { [weak self] image in
                 self?.save(image, basedOn: result)
             },
+            onShare: { [weak self] image in self?.share(image, basedOn: result) },
+            onDragOut: { [weak self] image in self?.writeForSharing(image, basedOn: result) },
+            onAddImage: { [weak model] placement in
+                guard let url = Self.chooseImageFile(title: "Add an Image") else { return }
+                guard let image = (try? Data(contentsOf: url)).flatMap(Self.decode) else {
+                    HUD.shared.show("That is not an image Snapper can open", style: .failure)
+                    return
+                }
+                model?.insert(image, placement)
+            },
+            onReleaseFocus: { [weak self] in self?.window?.makeFirstResponder(nil) },
             onClose: { [weak self] in self?.close() }
         )
 
@@ -74,8 +90,9 @@ public final class MarkupWindowController: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.center()
         window.delegate = self
-        window.minSize = NSSize(width: 620, height: 480)
+        window.minSize = NSSize(width: 860, height: 520)
         self.window = window
+        installMonitor()
 
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
@@ -103,7 +120,9 @@ public final class MarkupWindowController: NSObject, NSWindowDelegate {
     private func finishSession(superseded: Bool) {
         guard let (model, result) = session else { return }
         session = nil
+        removeMonitor()
         settings.lastMarkupTool = model.tool.rawValue
+        settings.markupPreferences = model.preferences.data
         settings.lastMarkupShape = model.lastShape.rawValue
 
         guard model.hasEdits, let edited = model.flattened() else { return }
@@ -169,7 +188,7 @@ public final class MarkupWindowController: NSObject, NSWindowDelegate {
 
     // MARK: - Export
 
-    private func copy(_ image: CGImage, scale: CGFloat) {
+    private func copy(_ image: CGImage, scale: CGFloat, keepOpen: Bool) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         if let data = ImageWriter.pngData(image, scale: scale) {
@@ -181,7 +200,7 @@ public final class MarkupWindowController: NSObject, NSWindowDelegate {
             pasteboard.writeObjects([item])
         }
         HUD.shared.show("Copied with markup")
-        close()
+        if !keepOpen { close() }
     }
 
     private func save(_ image: CGImage, basedOn result: CaptureResult) {
@@ -207,14 +226,150 @@ public final class MarkupWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// A file for another app to take. Kept in scratch like any other capture nobody has saved, and
+    /// cleared out with them; the app it goes to may not read it until well after the drop.
+    private func writeForSharing(_ image: CGImage, basedOn result: CaptureResult) -> URL? {
+        let format = CaptureRequest.captureFormat
+        let url = FilenameTemplate.uniqueURL(
+            directory: AppInfo.scratchDirectory,
+            basename: result.fileURL.deletingPathExtension().lastPathComponent + " marked up",
+            fileExtension: format.fileExtension)
+        do {
+            try ImageWriter.write(image, to: url, format: format, scale: result.scale)
+            return url
+        } catch {
+            HUD.shared.show("Could not prepare the image: \(error.localizedDescription)", style: .failure, duration: 3)
+            return nil
+        }
+    }
+
+    private func share(_ image: CGImage, basedOn result: CaptureResult) {
+        guard let view = window?.contentView, let url = writeForSharing(image, basedOn: result) else { return }
+        let point = view.convert(window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
+        NSSharingServicePicker(items: [url])
+            .show(relativeTo: NSRect(origin: point, size: CGSize(width: 1, height: 1)), of: view, preferredEdge: .maxY)
+    }
+
+    // MARK: - Images coming in
+
+    static func chooseImageFile(title: String) -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    /// Decodes at full size and the right way up: photos carry their rotation as a tag.
+    static func decode(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+        ] as CFDictionary)
+    }
+
+    private func paste(into model: MarkupModel) -> Bool {
+        let pasteboard = NSPasteboard.general
+        // A file copied in Finder also puts its icon on the pasteboard, so the file comes first.
+        let files = pasteboard.readObjects(forClasses: [NSURL.self], options: [
+            .urlReadingFileURLsOnly: true,
+            .urlReadingContentsConformToTypes: [UTType.image.identifier],
+        ]) as? [URL]
+        let data = files?.first.flatMap { try? Data(contentsOf: $0) }
+            ?? pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff)
+        guard let image = data.flatMap(Self.decode) else { return false }
+        model.insert(image, .onTop)
+        return true
+    }
+
+    // MARK: - Keys and scrolling
+
+    /// Single-key shortcuts, zooming and panning are watched for here rather than in SwiftUI, which
+    /// only delivers them to a view holding the keyboard focus — and nothing in the editor does.
+    private func installMonitor() {
+        removeMonitor()
+        monitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .keyUp, .scrollWheel, .magnify]
+        ) { [weak self] event in
+            MainActor.assumeIsolated { self?.handles(event) ?? false } ? nil : event
+        }
+    }
+
+    private func removeMonitor() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    private func handles(_ event: NSEvent) -> Bool {
+        guard let window, event.window === window, window.attachedSheet == nil,
+              let model = session?.model else { return false }
+        let modifiers = MarkupModifiers(event.modifierFlags)
+
+        switch event.type {
+        case .magnify:
+            guard let pointer = model.pointer else { return false }
+            model.setZoom(model.zoom * (1 + event.magnification), around: pointer)
+            return true
+
+        case .scrollWheel:
+            guard let pointer = model.pointer else { return false }
+            // A wheel reports lines where a trackpad reports points.
+            let unit: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
+            if modifiers.contains(.command) {
+                model.setZoom(model.zoom * exp(event.scrollingDeltaY * unit * 0.01), around: pointer)
+            } else {
+                model.panBy(dx: event.scrollingDeltaX * unit, dy: event.scrollingDeltaY * unit)
+            }
+            return true
+
+        case .keyUp:
+            guard event.keyCode == 49, model.isPanning else { return false }
+            model.isPanning = false
+            return true
+
+        case .keyDown:
+            // A field in the background panel has the keyboard: every key is its own. The text box on
+            // the picture is the exception, as Esc finishes it.
+            let isInField = window.firstResponder is NSText
+            if isInField, model.pendingTextOrigin == nil {
+                // Return and Esc are done with the field, not with the editor: left alone they press
+                // Save and Close.
+                guard [36, 53, 76].contains(event.keyCode) else { return false }
+                window.makeFirstResponder(nil)
+                return true
+            }
+            let characters = event.charactersIgnoringModifiers ?? ""
+            if !isInField {
+                if modifiers == .command, characters == "v" { return paste(into: model) }
+                if event.keyCode == 49, modifiers.isEmpty {
+                    if model.zoom > 1 { model.isPanning = true }
+                    return true
+                }
+            }
+            if modifiers == .command, characters == "s", let result = session?.result {
+                if let image = model.flattened() { save(image, basedOn: result) }
+                return true
+            }
+            return model.handleKey(characters, keyCode: event.keyCode, modifiers: modifiers)
+
+        default:
+            return false
+        }
+    }
+
     private func fittingSize(for result: CaptureResult) -> NSSize {
         let point = result.pointSize
         let maxWidth: CGFloat = 1100
         let maxHeight: CGFloat = 780
         let scale = min(maxWidth / max(point.width, 1), maxHeight / max(point.height, 1), 1)
         return NSSize(
-            width: max(700, point.width * scale + 40),
-            height: max(520, point.height * scale + 110)
+            width: max(960, point.width * scale + 64),
+            height: max(580, point.height * scale + 160)
         )
     }
 }

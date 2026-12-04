@@ -43,8 +43,14 @@ public enum FilenameTemplate {
         ("{app}", "name of the frontmost app"),
         ("{w}", "width in pixels"),
         ("{h}", "height in pixels"),
-        ("{mode}", "Screenshot, Window, or Text"),
+        ("{mode}", "Screenshot, Window, Text, or Recording"),
     ]
+
+    /// The same template for a recording. The word "Screenshot" in it is the shipped default's own,
+    /// and would be wrong on a video.
+    public static func forRecording(_ template: String) -> String {
+        template.replacingOccurrences(of: "Screenshot", with: "Recording")
+    }
 
     public static func render(_ template: String, context: FilenameContext) -> String {
         let calendarLocale = Locale(identifier: "en_US_POSIX")

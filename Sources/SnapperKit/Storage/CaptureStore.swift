@@ -10,8 +10,15 @@ public struct HistoryEntry: Codable, Identifiable, Equatable, Sendable {
     public var pixelWidth: Int
     public var pixelHeight: Int
     public var scale: CGFloat
+    /// Seconds, for a recording. Missing from screenshots and from histories written before 0.3.
+    public var duration: TimeInterval?
 
     public var displayName: String { fileURL.lastPathComponent }
+
+    /// A recording's length, or a screenshot's size.
+    public var detailLabel: String {
+        duration.map(RecordingGeometry.clockLabel) ?? dimensionsLabel
+    }
 
     public var dimensionsLabel: String {
         "\(Int(CGFloat(pixelWidth) / scale)) × \(Int(CGFloat(pixelHeight) / scale))"
@@ -59,7 +66,8 @@ public final class CaptureStore: ObservableObject {
             modeName: CaptureCoordinator.modeName(for: result.mode),
             pixelWidth: result.image.width,
             pixelHeight: result.image.height,
-            scale: result.scale
+            scale: result.scale,
+            duration: result.duration
         )
 
         let replaced = Set([result.fileURL, previousURL].compactMap { $0?.standardizedFileURL })
@@ -99,9 +107,19 @@ public final class CaptureStore: ObservableObject {
 
     /// Rebuilds a capture from a history entry, re-reading the file from disk.
     public func load(_ entry: HistoryEntry) -> CaptureResult? {
-        guard FileManager.default.fileExists(atPath: entry.fileURL.path),
-              let (image, scale) = try? ScreencaptureCLIEngine.loadImage(at: entry.fileURL)
-        else { return nil }
+        guard FileManager.default.fileExists(atPath: entry.fileURL.path) else { return nil }
+        let mode = CaptureCoordinator.mode(named: entry.modeName)
+        let image: CGImage, scale: CGFloat
+        if mode == .recording {
+            // The stored thumbnail is the first frame already, and is all that is ever shown of one.
+            guard let poster = thumbnailImage(for: entry)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            else { return nil }
+            // So that its size in points still comes out as the recording's.
+            (image, scale) = (poster, CGFloat(poster.width) * entry.scale / CGFloat(max(1, entry.pixelWidth)))
+        } else {
+            guard let loaded = try? ScreencaptureCLIEngine.loadImage(at: entry.fileURL) else { return nil }
+            (image, scale) = loaded
+        }
 
         // A file still in scratch is still unsaved. Treating it as saved offered Reveal in Finder
         // (which opened the hidden support folder), sent it to the Trash on delete, and made
@@ -113,9 +131,10 @@ public final class CaptureStore: ObservableObject {
             fileURL: entry.fileURL,
             image: image,
             scale: scale,
-            mode: CaptureCoordinator.mode(named: entry.modeName),
+            mode: mode,
             createdAt: entry.createdAt,
-            isTemporary: isTemporary
+            isTemporary: isTemporary,
+            duration: entry.duration
         )
     }
 

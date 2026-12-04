@@ -130,7 +130,7 @@ public final class CaptureCoordinator {
             pixelHeight: result.image.height,
             modeName: Self.modeName(for: result.mode)
         )
-        let basename = FilenameTemplate.render(settings.filenameTemplate, context: context)
+        let basename = FilenameTemplate.render(Self.template(settings, for: result), context: context)
         let format = settings.imageFormat
         // Follows the folder if it was renamed or moved since it was chosen, rather than
         // re-creating it at the old path.
@@ -141,10 +141,10 @@ public final class CaptureCoordinator {
         let destination = FilenameTemplate.uniqueURL(
             directory: directory,
             basename: basename,
-            fileExtension: format.fileExtension
+            fileExtension: result.isRecording ? result.fileURL.pathExtension : format.fileExtension
         )
 
-        if format == CaptureRequest.captureFormat {
+        if result.isRecording || format == CaptureRequest.captureFormat {
             // Same format — a move keeps the original bytes and the DPI metadata intact.
             try FileManager.default.moveItem(at: result.fileURL, to: destination)
         } else {
@@ -162,7 +162,7 @@ public final class CaptureCoordinator {
     /// it out of scratch.
     func rename(_ result: CaptureResult, frontmostApp: String?) throws -> CaptureResult {
         let basename = FilenameTemplate.render(
-            settings.filenameTemplate,
+            Self.template(settings, for: result),
             context: FilenameContext(
                 date: result.createdAt,
                 appName: frontmostApp,
@@ -183,12 +183,17 @@ public final class CaptureCoordinator {
         return renamed
     }
 
+    private static func template(_ settings: SettingsStore, for result: CaptureResult) -> String {
+        result.isRecording ? FilenameTemplate.forRecording(settings.filenameTemplate) : settings.filenameTemplate
+    }
+
     static func modeName(for mode: CaptureMode) -> String {
         switch mode {
         case .region: "Screenshot"
         case .window: "Window"
         case .fullScreen: "Screen"
         case .regionForOCR: "Text"
+        case .recording: "Recording"
         }
     }
 
@@ -199,6 +204,7 @@ public final class CaptureCoordinator {
         case "Window": .window
         case "Screen": .fullScreen(displayIndex: 1)
         case "Text": .regionForOCR
+        case "Recording": .recording
         default: .region
         }
     }

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 public enum SettingsTab: String, CaseIterable, Hashable, Identifiable, Sendable {
-    case general, capture, text, quickActions, shortcuts, about
+    case general, capture, recording, text, quickActions, shortcuts, about
 
     public var id: String { rawValue }
 
@@ -10,6 +10,7 @@ public enum SettingsTab: String, CaseIterable, Hashable, Identifiable, Sendable 
         switch self {
         case .general: "General"
         case .capture: "Capture"
+        case .recording: "Recording"
         case .text: "Text Recognition"
         case .quickActions: "Quick Actions"
         case .shortcuts: "Shortcuts"
@@ -21,6 +22,7 @@ public enum SettingsTab: String, CaseIterable, Hashable, Identifiable, Sendable 
         switch self {
         case .general: "gearshape"
         case .capture: "camera"
+        case .recording: "record.circle"
         case .text: "text.viewfinder"
         case .quickActions: "bolt"
         case .shortcuts: "keyboard"
@@ -33,6 +35,7 @@ public enum SettingsTab: String, CaseIterable, Hashable, Identifiable, Sendable 
         switch self {
         case .general: "gray"
         case .capture: "blue"
+        case .recording: "red"
         case .text: "purple"
         case .quickActions: "orange"
         case .shortcuts: "teal"

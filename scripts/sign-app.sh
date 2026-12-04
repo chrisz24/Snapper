@@ -19,4 +19,5 @@ if [ -e "$CURRENT/XPCServices/Downloader.xpc" ]; then
   codesign "$@" --preserve-metadata=entitlements "$CURRENT/XPCServices/Downloader.xpc"
 fi
 codesign "$@" "$FRAMEWORK"
-codesign "$@" "$APP"
+# Only the app itself gets the entitlements; Sparkle's helpers have no use for the microphone.
+codesign "$@" --entitlements "$(dirname "$0")/../Resources/Snapper.entitlements" "$APP"

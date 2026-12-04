@@ -16,6 +16,8 @@ public enum CaptureArgumentBuilder {
             args += ["-i", "-J", "selection"]
         case .window:
             args += ["-i", "-J", "window"]
+        case .recording:
+            assertionFailure("recordings are not made with screencapture")
         case .fullScreen(let displayIndex):
             args += ["-D", String(max(1, displayIndex))]
         }

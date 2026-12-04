@@ -37,7 +37,7 @@ public final class QuickActionSession {
 
         for action in QuickAction.allCases {
             guard bindings.isEnabled(action) else { continue }
-            if action.requiresSavedFile && result.isTemporary { continue }
+            guard action.isAvailable(for: result) else { continue }
 
             let hotkey = bindings.hotkey(for: action)
             if let token = HotkeyManager.shared.register(hotkey, handler: { [weak self] in

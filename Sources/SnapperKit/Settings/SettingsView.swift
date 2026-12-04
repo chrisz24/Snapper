@@ -69,6 +69,7 @@ public struct SettingsView: View {
         case "blue": .blue
         case "purple": .purple
         case "orange": .orange
+        case "red": .red
         case "teal": .teal
         default: .gray
         }
@@ -79,6 +80,7 @@ public struct SettingsView: View {
         switch tabSelection.selection {
         case .general: GeneralPane(settings: settings)
         case .capture: CapturePane(settings: settings)
+        case .recording: RecordingPane(settings: settings)
         case .text: TextPane(settings: settings)
         case .quickActions: QuickActionsPane(settings: settings, bindings: bindings)
         case .shortcuts: ShortcutsPane(bindings: bindings, onHotkeysChanged: onHotkeysChanged, onRunSetup: onRunSetup)
@@ -298,6 +300,48 @@ private struct CapturePane: View {
         if panel.runModal() == .OK, let url = panel.url {
             settings.chooseSaveDirectory(url)
         }
+    }
+}
+
+// MARK: - Recording
+
+private struct RecordingPane: View {
+    @ObservedObject var settings: SettingsStore
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Record as", selection: $settings.recordingFormat) {
+                    ForEach(RecordingFormat.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                }
+                Picker("Frame rate", selection: $settings.recordingFramesPerSecond) { RecordingChoices.frameRates }
+                Picker("Resolution", selection: $settings.recordingFullResolution) { RecordingChoices.resolutions }
+            } header: {
+                Text("Format")
+            } footer: {
+                Text("GIFs have no sound, and are made at \(RecordingFinisher.gifFramesPerSecond) frames a second "
+                     + "and no more than \(Int(RecordingFinisher.gifMaximumSide)) pixels across to keep them small.")
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("While recording") {
+                Picker("Countdown", selection: $settings.recordingCountdown) { RecordingChoices.countdowns }
+                Toggle("Show the pointer", isOn: $settings.recordingShowsPointer)
+                Toggle("Highlight clicks", isOn: $settings.recordingHighlightsClicks)
+                    .disabled(!settings.recordingShowsPointer)
+            }
+
+            Section {
+                Toggle("Record the sound your Mac is playing", isOn: $settings.recordingSystemAudio)
+            } header: {
+                Text("Sound")
+            } footer: {
+                Text("The microphone is chosen in the strip that appears when you start a recording. "
+                     + "Recordings are saved to the folder, and named by the template, in Capture.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 

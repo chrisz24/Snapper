@@ -3,6 +3,26 @@
 Notable changes per release. `scripts/release.sh` reads the section matching the version it is
 publishing and uses it as the release notes, so what is written here is what people see on GitHub.
 
+## 0.3.0
+
+- **Screen recording.** ⇧⌘6 records an area, a window or the whole screen, as a video or a GIF. Add your
+  Mac's sound or a microphone, show the pointer and highlight clicks, and pause, restart or throw it
+  away while it runs. Snapper's own controls are never in the picture.
+- **New permission: microphone.** macOS asks only if you choose to record one. Recordings stay on your Mac.
+- **Trim a recording** by clicking its preview: cut the ends, remove the sound, or make a GIF of part of it.
+- **Annotations can be changed after you draw them.** Select one, or ⌘-click it with any tool, to move,
+  resize, recolor, duplicate, reorder or delete it. Double-click text to edit it.
+- **New tools:** numbered counters, spotlight, filled rectangles, and backgrounds with padding, rounded
+  corners, shadow, fixed shapes and presets you can save.
+- **More styles:** four arrows including curved and double-headed, seven for text, and four for
+  redaction — pixelate, secure blur, smooth blur and black out — with adjustable strength.
+- **The highlighter snaps to words**, and the pencil smooths out the wobble.
+- **Combine images** by dropping or pasting them, and rotate, flip or resize the picture.
+- **Crop** has handles, fixed shapes, edge snapping and Auto-Balance.
+- **Single-key shortcuts** for every tool, 1–6 for size, zoom, more colors with an eyedropper, drop
+  shadows, sharing, and dragging the result straight into another app.
+- **Pixelation is randomized**, so what is under it cannot be worked back by trial and error.
+
 ## 0.2.0
 
 - **Updates install themselves.** Snapper now finds, downloads and installs a new version in place and
