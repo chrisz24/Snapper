@@ -98,16 +98,18 @@ if [ -n "$INSTALLER_IDENTITY" ]; then
   # The distribution keychain locks after an hour idle and on sleep, and a release only gets here
   # after the app's notarization round trip. The password goes to `security -i` on stdin, not on a
   # command line where `ps` would show it.
-  DIST_PW="$HOME/Library/Application Support/com.zikopoulos.snapper/distribution/keychain-password"
-  if [ -f "$DIST_PW" ]; then
-    printf 'unlock-keychain -p %s snapper-distribution.keychain\n' "$(cat "$DIST_PW")" \
-      | security -i >/dev/null 2>&1 || true
+  # The keychain is named by path and kept out of the search list (see the Makefile).
+  DIST_KEYCHAIN="${DIST_KEYCHAIN:-$HOME/Library/Keychains/developer-id.keychain-db}"
+  KC_ARGS=()
+  if [ -f "$DIST_KEYCHAIN" ]; then
+    "$(dirname "$0")/unlock-distribution-keychain.sh" || exit 1
+    KC_ARGS=(--keychain "$DIST_KEYCHAIN")
   fi
   echo "  signing with '$INSTALLER_IDENTITY'"
   productbuild \
     --distribution "$WORK/distribution.xml" \
     --package-path "$WORK" \
-    --sign "$INSTALLER_IDENTITY" \
+    --sign "$INSTALLER_IDENTITY" ${KC_ARGS[@]+"${KC_ARGS[@]}"} \
     --timestamp \
     "$OUT" >/dev/null
 else

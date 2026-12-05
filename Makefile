@@ -31,8 +31,13 @@ ZIP         := $(DIST)/$(NAME)-$(VERSION).zip
 # Override with CODESIGN_IDENTITY="..." to force one.
 SIGN_KEYCHAIN := snapper-signing.keychain
 KEYCHAIN_PW   := $(HOME)/Library/Application Support/com.zikopoulos.snapper/signing/keychain-password
-DIST_KEYCHAIN := snapper-distribution.keychain
-DIST_PW       := $(HOME)/Library/Application Support/com.zikopoulos.snapper/distribution/keychain-password
+# The Developer ID keychain is named by its full path and is deliberately NOT in the keychain search
+# list: on macOS 27 a keychain that is in the search list at login rejects its own password for the
+# rest of that session (it broke after the reboots of 2026-12-01 and 2026-12-04). codesign and
+# productbuild get it through --keychain instead.
+DIST_KEYCHAIN ?= $(HOME)/Library/Keychains/developer-id.keychain-db
+DIST_PW       ?= $(HOME)/Library/Application Support/com.zikopoulos.snapper/distribution/keychain-password
+export DIST_KEYCHAIN DIST_PW
 # The setup scripts make both keychains lock after an hour idle and on sleep, so `sign` unlocks the
 # one it needs first. The password goes to `security -i` on stdin rather than as `unlock-keychain -p`
 # on its command line, where `ps` would show it to every process on the machine; printf is a shell
@@ -42,7 +47,7 @@ DIST_PW       := $(HOME)/Library/Application Support/com.zikopoulos.snapper/dist
 # — so a fallback would append a second 0, "0 0" would fail the ifeq below, and a machine with no
 # local certificate would try to sign as "Snapper Dev". $(shell) ignores the exit status anyway.
 LOCAL_CERT    := $(shell security find-identity -p codesigning $(SIGN_KEYCHAIN) 2>/dev/null | grep -c "Snapper Dev")
-DEVELOPER_ID  := $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
+DEVELOPER_ID  := $(shell { security find-identity -v -p codesigning "$(DIST_KEYCHAIN)"; security find-identity -v -p codesigning; } 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
 
 ifneq ($(DEVELOPER_ID),)
 CODESIGN_IDENTITY ?= $(DEVELOPER_ID)
@@ -96,13 +101,10 @@ sign: bundle
 		echo "signing with the local 'Snapper Dev' certificate — not notarizable"; \
 		./scripts/sign-app.sh "$(APP)" --force --keychain $(SIGN_KEYCHAIN) --sign "Snapper Dev"; \
 	else \
-		if [ -f "$(DIST_PW)" ]; then \
-			printf 'unlock-keychain -p %s %s\n' "$$(cat "$(DIST_PW)")" $(DIST_KEYCHAIN) \
-				| security -i >/dev/null 2>&1 || true; \
-		fi; \
+		kc=; if [ -f "$(DIST_KEYCHAIN)" ]; then ./scripts/unlock-distribution-keychain.sh || exit 1; kc="$(DIST_KEYCHAIN)"; fi; \
 		echo "signing with '$(CODESIGN_IDENTITY)'"; \
 		echo "  + hardened runtime and a secure timestamp, both required for notarization"; \
-		./scripts/sign-app.sh "$(APP)" --force --options runtime --timestamp --sign "$(CODESIGN_IDENTITY)"; \
+		./scripts/sign-app.sh "$(APP)" --force --options runtime --timestamp $${kc:+--keychain "$$kc"} --sign "$(CODESIGN_IDENTITY)"; \
 	fi
 	@codesign --verify --deep --strict --verbose=1 "$(APP)" 2>&1 | sed 's/^/  /'
 	@codesign -d -r- "$(APP)" 2>&1 | grep designated | sed 's/^/  /'
@@ -157,7 +159,7 @@ identity:
 	fi
 	@echo
 	@echo "Apple-issued identities (these chain to a trusted root):"
-	@security find-identity -v -p codesigning 2>/dev/null | sed 's/^/  /'
+	@{ security find-identity -v -p codesigning "$(DIST_KEYCHAIN)"; security find-identity -v -p codesigning; } 2>/dev/null | sed -n 's/^ *[0-9]) /  /p' | sort -u
 	@echo "every identity codesign can use, self-signed included:"
 	@security find-identity -p codesigning $(SIGN_KEYCHAIN) 2>/dev/null | sed -n 's/^ *[0-9]) /  /p'
 
@@ -242,7 +244,7 @@ notary-setup:
 
 # Signing a package uses a "Developer ID Installer" certificate, which is a different certificate
 # from the "Developer ID Application" one that signs the app.
-INSTALLER_ID := $(shell security find-identity -v -p basic 2>/dev/null | sed -n 's/.*"\(Developer ID Installer: [^"]*\)".*/\1/p' | head -1)
+INSTALLER_ID := $(shell { security find-identity -v -p basic "$(DIST_KEYCHAIN)"; security find-identity -v -p basic; } 2>/dev/null | sed -n 's/.*"\(Developer ID Installer: [^"]*\)".*/\1/p' | head -1)
 
 pkg: app
 	@INSTALLER_IDENTITY="$(INSTALLER_ID)" ./scripts/make-pkg.sh "$(APP)" "$(VERSION)"

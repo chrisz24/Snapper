@@ -73,7 +73,7 @@ build only this Mac will open.
 | | Why |
 | --- | --- |
 | `snapper-signing.keychain` | Private key belongs to the old Mac's keychain. Run `make cert`. |
-| `snapper-distribution.keychain` | Same reason, for the Developer ID keys. Run `make developer-id` and `make installer-id`. |
+| `developer-id.keychain-db` (was `snapper-distribution.keychain`) | Same reason, for the Developer ID keys. Run `make developer-id` and `make installer-id`. |
 | notarytool credentials | Stored in the login keychain. Run `make notary-setup`. |
 | Screen Recording permission | Per-machine, and tied to the signing identity. |
 | Capture history, unsaved captures, thumbnails | Local data in `~/Library/Application Support/com.zikopoulos.snapper`. |

@@ -102,8 +102,11 @@ have.
 `make developer-id` exists because Xcode normally handles the key-and-CSR dance and there is no
 Xcode here. It generates the key locally — Apple only ever sees the signing request — prints the
 exact portal steps, and imports the issued certificate into its own keychain
-(`snapper-distribution.keychain`), kept separate from the self-signed one so `make cert-remove`
-cannot take the distribution key with it. Once imported, the key lives only in that keychain: the
+(`~/Library/Keychains/developer-id.keychain-db`, override with `DIST_KEYCHAIN`), kept separate from
+the self-signed one so `make cert-remove` cannot take the distribution key with it. That keychain is
+named by path and kept **out of the keychain search list**: on macOS 27 a keychain that is in the
+search list at login rejects its own password for the rest of that session, so `make` and the
+release scripts hand it to codesign and productbuild with `--keychain` instead. Once imported, the key lives only in that keychain: the
 unencrypted key file is deleted, only Apple's signing tools may use the key without asking, and the
 keychain locks after an hour idle and on sleep (`make` unlocks it before signing). An existing
 keychain is never deleted and recreated without asking, since it may hold the other certificate.

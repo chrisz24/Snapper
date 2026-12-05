@@ -72,7 +72,11 @@ if [ "$FILE_VERSION" != "$VERSION" ]; then
 fi
 ok "VERSION file matches"
 
-DEVELOPER_ID="$(security find-identity -v -p codesigning 2>/dev/null \
+# The Developer ID keychain is named by path and kept out of the search list (see the Makefile).
+DIST_KEYCHAIN="${DIST_KEYCHAIN:-$HOME/Library/Keychains/developer-id.keychain-db}"
+find_ids() { { security find-identity -v -p "$1" "$DIST_KEYCHAIN"; security find-identity -v -p "$1"; } 2>/dev/null; }
+
+DEVELOPER_ID="$(find_ids codesigning \
   | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
 [ -n "$DEVELOPER_ID" ] \
   || die "No Developer ID Application certificate. Run: make developer-id"
@@ -87,8 +91,8 @@ ok "$DEVELOPER_ID"
 # certificates from more than one team on this machine, the first one listed is not good enough.
 APP_TEAM="$(printf '%s\n' "$DEVELOPER_ID" | sed -n 's/.*(\([A-Z0-9]*\))$/\1/p')"
 [ -n "$APP_TEAM" ] || die "Could not read a team ID from '$DEVELOPER_ID'."
-INSTALLER_IDS="$(security find-identity -v -p basic 2>/dev/null \
-  | sed -n 's/.*"\(Developer ID Installer: [^"]*\)".*/\1/p')"
+INSTALLER_IDS="$(find_ids basic \
+  | sed -n 's/.*"\(Developer ID Installer: [^"]*\)".*/\1/p' | awk '!seen[$0]++')"
 [ -n "$INSTALLER_IDS" ] \
   || die "No Developer ID Installer certificate — an unsigned package cannot be notarized. Run: make installer-id"
 INSTALLER_ID="$(printf '%s\n' "$INSTALLER_IDS" \
@@ -104,13 +108,12 @@ xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1 \
   || die "No notarization credentials for profile '$PROFILE'. Run: ./scripts/setup-notarization.sh"
 ok "notarization credentials accepted"
 
-# `make` unlocks this too, but carries on when that fails, and codesign then waits behind a password
-# dialog for as long as nobody is looking at the screen.
-DIST_PW="$HOME/Library/Application Support/com.zikopoulos.snapper/distribution/keychain-password"
-if [ -f "$DIST_PW" ]; then
-  printf 'unlock-keychain -p %s snapper-distribution.keychain\n' "$(cat "$DIST_PW")" \
-    | security -i >/dev/null 2>&1 \
-    || die "The saved password does not unlock snapper-distribution.keychain, so signing would hang."
+# Checked up front: a locked keychain makes codesign wait behind a password dialog for as long as
+# nobody is looking at the screen. (`security -i` exits 0 even when the unlock fails, so the helper
+# reads its output instead.)
+if [ -f "$DIST_KEYCHAIN" ]; then
+  ./scripts/unlock-distribution-keychain.sh \
+    || die "The saved password does not unlock $DIST_KEYCHAIN, so signing would hang."
   ok "signing keychain unlocked"
 fi
 

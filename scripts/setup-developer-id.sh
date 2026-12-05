@@ -15,7 +15,10 @@
 # cannot take the distribution key with it.
 set -euo pipefail
 
-KEYCHAIN="snapper-distribution.keychain"
+# Named by full path and kept OUT of the keychain search list: on macOS 27 a keychain that is in the
+# search list at login rejects its own password for the rest of that session. The Makefile and
+# release scripts pass it to codesign/productbuild with --keychain instead.
+KEYCHAIN="${DIST_KEYCHAIN:-$HOME/Library/Keychains/developer-id.keychain-db}"
 SIGN_DIR="$HOME/Library/Application Support/com.zikopoulos.snapper/distribution"
 PWFILE="$SIGN_DIR/keychain-password"
 
@@ -94,7 +97,7 @@ search_list() {
 # claim any other keychain whose name merely contains this one's.
 is_this_keychain() {
   case "$1" in
-    "$KEYCHAIN"|"$KEYCHAIN-db"|"$HOME/Library/Keychains/$KEYCHAIN"|"$HOME/Library/Keychains/$KEYCHAIN-db")
+    "$KEYCHAIN"|"${KEYCHAIN%-db}")
       return 0 ;;
   esac
   return 1
@@ -108,10 +111,10 @@ in_search_list() {
   return 1
 }
 
-# Puts this keychain last in the search list and every other entry back exactly as it was. Last,
-# not first: the login keychain must stay first or system services (iMessage/IDS sign-in via akd)
-# search this signing keychain first, which broke Messages sign-in.
-add_to_search_list() {
+# Takes this keychain out of the search list and puts every other entry back exactly as it was.
+# (In the list at login it stops accepting its password; first in the list it also broke Messages
+# sign-in, 2026-11-24.)
+remove_from_search_list() {
   local entry
   local -a others=()
   while IFS= read -r entry; do
@@ -119,17 +122,12 @@ add_to_search_list() {
     if ! is_this_keychain "$entry"; then others+=("$entry"); fi
   done < <(search_list)
   # ${others[@]+...} because the bash macOS ships treats an empty array as unset under `set -u`.
-  security list-keychains -d user -s ${others[@]+"${others[@]}"} "$KEYCHAIN"
+  security list-keychains -d user -s ${others[@]+"${others[@]}"}
 }
 
 # The keychain file itself, whether or not it is in the search list. Current macOS adds `-db`.
 keychain_file() {
-  local base="$HOME/Library/Keychains/$KEYCHAIN"
-  if [ -f "$base-db" ]; then
-    echo "$base-db"
-  elif [ -f "$base" ]; then
-    echo "$base"
-  fi
+  if [ -f "$KEYCHAIN" ]; then echo "$KEYCHAIN"; fi
 }
 
 # Overwrites a file before unlinking it. On APFS that does not promise the old blocks are gone, but
@@ -328,9 +326,9 @@ open_keychain() {
       || die "Could not unlock $KEYCHAIN with the password saved in $PWFILE."
     # Applied again so a keychain made before it locked itself picks the setting up.
     security set-keychain-settings -l -u -t "$LOCK_AFTER" "$KEYCHAIN"
-    if ! in_search_list; then
-      echo "  $KEYCHAIN had dropped out of the keychain search list — adding it back"
-      add_to_search_list
+    if in_search_list; then
+      echo "  $KEYCHAIN was in the keychain search list — taking it out"
+      remove_from_search_list
     fi
     return
   fi
@@ -354,7 +352,6 @@ create_keychain() {
   security_with_secret create-keychain -p "$KCPASS" "$KEYCHAIN"
   security set-keychain-settings -l -u -t "$LOCK_AFTER" "$KEYCHAIN"
   security_with_secret unlock-keychain -p "$KCPASS" "$KEYCHAIN"
-  add_to_search_list
 }
 
 # Without Apple's intermediate certificate, codesign cannot build a chain to a trusted root and
@@ -397,9 +394,9 @@ status() {
   if [ -z "$(keychain_file)" ]; then
     echo "  $KEYCHAIN does not exist yet"
   elif in_search_list; then
-    echo "  $KEYCHAIN is in the search list"
+    echo "  $KEYCHAIN is in the search list — it should not be ('$0 import' takes it out)"
   else
-    echo "  $KEYCHAIN exists but is not in the search list — '$0 import' puts it back"
+    echo "  $KEYCHAIN exists, outside the search list (as it should be)"
   fi
   bold "keys waiting for a certificate"
   # An imported key is deleted from disk and lives only in the keychain, so "none" here is the
@@ -413,10 +410,10 @@ status() {
     fi
   done
   bold "identities that can sign code (the app)"
-  security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^ *[0-9]) /  /p' \
+  security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null | sed -n 's/^ *[0-9]) /  /p' \
     || echo "  none"
   bold "identities that can sign installers (the pkg)"
-  security find-identity -v -p basic 2>/dev/null | { grep -i "Developer ID Installer" || true; } | sed 's/^/  /' \
+  security find-identity -v -p basic "$KEYCHAIN" 2>/dev/null | { grep -i "Developer ID Installer" || true; } | sed 's/^/  /' \
     || echo "  none — run '$0 request installer'"
 }
 
