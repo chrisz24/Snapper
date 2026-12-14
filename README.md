@@ -201,4 +201,4 @@ See **[BUILDING.md](BUILDING.md)**.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+All rights reserved. Free for personal and workplace use. See [LICENSE](LICENSE). Earlier MIT releases retain their original terms.

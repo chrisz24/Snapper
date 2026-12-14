@@ -1,21 +1,29 @@
-MIT License
+Copyright © 2026 Chris Zikopoulos. All rights reserved.
 
-Copyright (c) 2026 Chris Zikopoulos
+Use of the application
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+You may install and use the official, unmodified application free of
+charge for personal use and for your own work, including paid work.
+This includes running an official source distribution as documented
+when that is how the application is provided. You may make the local
+copies necessary for that use. This permission does not grant access
+to private services, accounts or data, or cover third-party charges.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Source code and assets
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Where published, the source is available for inspection. Except for
+the use allowed above, you may not copy, build, modify, redistribute,
+sublicense, sell, offer as a service or incorporate the application,
+its code or assets into another product without written permission.
+
+These terms apply only to material owned by Chris Zikopoulos. Third-party
+components retain their own licenses. Nothing here limits rights under
+applicable law, an earlier license for a copy already obtained, or the
+hosting platform's terms, including viewing and forking on GitHub.
+Separate terms supplied with a specific edition or store distribution
+govern that edition.
+
+The application is provided as is, without warranty to the extent
+permitted by law.
+
+Earlier releases issued under the MIT License retain those terms.
