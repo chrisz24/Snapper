@@ -22,7 +22,8 @@ public enum CaptureArgumentBuilder {
             args += ["-D", String(max(1, displayIndex))]
         }
 
-        if request.options.silent {
+        // Text grabs have their own softer cue once the selection succeeds.
+        if request.options.silent || request.mode.isForOCR {
             args.append("-x")
         }
 

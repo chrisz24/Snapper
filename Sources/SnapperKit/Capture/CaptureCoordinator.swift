@@ -9,6 +9,7 @@ import AppKit
 public final class CaptureCoordinator {
     private let engine: CaptureEngine
     private let settings: SettingsStore
+    private lazy var textCaptureSound = NSSound(named: "Pop")
 
     /// Called with a finished image capture, for the preview and quick-action layers.
     public var onCaptured: ((CaptureResult) -> Void)?
@@ -59,6 +60,11 @@ public final class CaptureCoordinator {
             }
 
             if resolvedMode.isForOCR {
+                if !request.options.silent, let sound = textCaptureSound {
+                    sound.stop()
+                    sound.volume = 0.3
+                    sound.play()
+                }
                 onTextCapture?(result)
                 return
             }

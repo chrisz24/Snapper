@@ -166,7 +166,7 @@ private struct GeneralPane: View {
             .disabled(!settings.showPreview)
 
             Section("Feedback") {
-                Toggle("Play the shutter sound", isOn: $settings.playCaptureSound)
+                Toggle("Play capture sounds", isOn: $settings.playCaptureSound)
                 Toggle("Show confirmations", isOn: $settings.showHUD)
             }
 

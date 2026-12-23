@@ -3,6 +3,14 @@
 Notable changes per release. `scripts/release.sh` reads the section matching the version it is
 publishing and uses it as the release notes, so what is written here is what people see on GitHub.
 
+## 0.3.1
+
+- **Quieter text capture.** Selecting an area for text recognition now plays a soft pop.
+  Screenshots keep their shutter sound. Turn off **Play capture sounds** in Settings → General to mute both.
+- **Updated license.** Starting with 0.3.1, the official, unmodified app is free for personal use
+  and for your own work, including paid work. The source is available for inspection.
+  Earlier MIT releases keep their original terms. [Read the full license](https://github.com/chrisz24/Snapper/blob/v0.3.1/LICENSE).
+
 ## 0.3.0
 
 - **Screen recording.** ⇧⌘6 records an area, a window or the whole screen, as a video or a GIF. Add your

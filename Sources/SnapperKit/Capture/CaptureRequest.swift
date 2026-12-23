@@ -28,7 +28,7 @@ public struct CaptureOptions: Equatable, Sendable {
     public var includeCursor: Bool
     public var includeWindowShadow: Bool
     public var delaySeconds: Int
-    /// Suppresses the shutter sound.
+    /// Suppresses both the screenshot shutter and the text capture sound.
     public var silent: Bool
 
     public init(

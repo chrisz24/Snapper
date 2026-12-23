@@ -50,9 +50,17 @@ enum CaptureArgumentTests {
                 }
             }
 
-            Harness.test("silent adds -x, shadow suppression adds -o") {
-                Harness.expect(args(.region, CaptureOptions(silent: true)).contains("-x"))
-                Harness.expect(!args(.region, CaptureOptions(silent: false)).contains("-x"))
+            Harness.test("text grabs always suppress the shutter, ordinary screenshots follow the sound setting") {
+                for silent in [false, true] {
+                    let options = CaptureOptions(silent: silent)
+                    Harness.expect(args(.regionForOCR, options).contains("-x"))
+                    for mode in [CaptureMode.region, .window, .fullScreen(displayIndex: 1)] {
+                        Harness.expectEqual(args(mode, options).contains("-x"), silent)
+                    }
+                }
+            }
+
+            Harness.test("shadow suppression adds -o") {
                 Harness.expect(args(.window, CaptureOptions(includeWindowShadow: false)).contains("-o"))
                 Harness.expect(!args(.window, CaptureOptions(includeWindowShadow: true)).contains("-o"))
             }
